@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.2 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.3 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.2_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.3_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.2-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.3-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.

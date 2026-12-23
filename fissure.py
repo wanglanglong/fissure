@@ -94,7 +94,7 @@ TERMINAL = ROOT / "terminal"
 SERVER = TERMINAL / "serve" / "server.py"
 TOKENIZER_TOOL = TERMINAL / "tools" / "strata_tokenizer.py"
 ENV_SH = ROOT / "env-amd.sh"
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
