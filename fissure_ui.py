@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-stratamoe -- the library the menu is built on.
+fissure -- the library the menu is built on.
 
 The GGUF header reader and the model list, the raw terminal reader, and the
 chat, file tools and kept transcripts that run against the strata engine over
-the OpenAI API. The menu itself is `stratamoe`; this file starts no engine, so
+the OpenAI API. The menu itself is `fissure`; this file starts no engine, so
 what it answers is an address:
 
-    ./stratamoe_ui.py run   --url http://127.0.0.1:8080 --ask "hello"
-    ./stratamoe_ui.py run   --url ... --resume FILE    # a kept conversation
-    ./stratamoe_ui.py agent --url ... --dir ~/proj     # file tools, one directory
-    ./stratamoe_ui.py harnesses --port 8080            # what can talk to it
+    ./fissure_ui.py run   --url http://127.0.0.1:8080 --ask "hello"
+    ./fissure_ui.py run   --url ... --resume FILE    # a kept conversation
+    ./fissure_ui.py agent --url ... --dir ~/proj     # file tools, one directory
+    ./fissure_ui.py harnesses --port 8080            # what can talk to it
 
-Every conversation is kept under `~/.local/share/stratamoe/history`, newest
+Every conversation is kept under `~/.local/share/fissure/history`, newest
 first, so `--resume` picks one up where it stopped.
 """
 
@@ -42,19 +42,9 @@ else:
     HAS_RAW_TTY = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import stratamoe_core as me  # noqa: E402  (same directory, single-file tool)
+import fissure_core as me  # noqa: E402  (same directory, single-file tool)
 
-CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "stratamoe" / "config.json"
-
-FONT = {
-    "E": ["█▀▀▀", "█▀▀▀", "▀▀▀▀"],
-    "A": ["█▀▀█", "█▄▄█", "▀  ▀"],
-    "S": ["█▀▀▀", "▀▀▀█", "▀▀▀▀"],
-    "Y": ["█  █", "▀▄▄▀", " ▀▀ "],
-    "M": ["█▀▄▀█", "█ ▀ █", "▀   ▀"],
-    "O": ["█▀▀█", "█  █", "▀▀▀▀"],
-    " ": ["   ", "   ", "   "],
-}
+CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "fissure" / "config.json"
 
 CTX_CHOICES = [0, 4096, 8192, 16384, 32768]
 CACHE_CHOICES = [-1, 0, 512, 1024, 1536, 2048]
@@ -76,11 +66,11 @@ PART_TAIL = re.compile(r"-\d{5}-of-\d{5}$")
 
 def build_command(cfg: dict, model_path: Path, ask: str | None = None,
                   resume: str | None = None) -> list[str]:
-    """The `stratamoe` argv a settings dict describes: one row, one flag.
+    """The `fissure` argv a settings dict describes: one row, one flag.
 
     Shared by the menu and the no-terminal fallback, so both launch exactly
     what the screen says. `work dir` and `model id` fall back to the values
-    stratamoe itself would have used when the row is blank. `resume` is a kept
+    fissure itself would have used when the row is blank. `resume` is a kept
     conversation's file, for when the history picked the chat.
     """
     session = str(cfg.get("session") or "chat")
@@ -101,7 +91,7 @@ def build_command(cfg: dict, model_path: Path, ask: str | None = None,
     cpu_moe = int(cfg.get("cpu_moe", -1))
     dio = str(cfg.get("dio") or "auto")
     tool = str(Path(__file__).resolve())
-    # --server belongs to stratamoe itself, ahead of the subcommand
+    # --server belongs to fissure itself, ahead of the subcommand
     head = [sys.executable, tool] + (["--server", server] if server else [])
     common = ["--ctx", str(ctx), "--cache-mib", str(cache), "--port", str(port)]
     # the placement overrides, only when the placement screen set them
@@ -175,7 +165,7 @@ def fit(text: str, width: int) -> str:
 
 def model_dirs() -> list[Path]:
     dirs = [Path.home() / "models"]
-    extra = os.environ.get("STRATAMOE_MODELS", "")
+    extra = os.environ.get("FISSURE_MODELS", "")
     for piece in extra.split(os.pathsep):
         if piece.strip():
             dirs.append(Path(piece.strip()).expanduser())
@@ -212,7 +202,7 @@ class Term:
         if not HAS_RAW_TTY:
             raise SystemExit(
                 "  the menu needs a POSIX terminal (termios). On Windows use the\n"
-                "  flags instead: stratamoe --list, --harnesses, --dry-run,\n"
+                "  flags instead: fissure --list, --harnesses, --dry-run,\n"
                 "  --session serve --model NAME")
         self.saved = termios.tcgetattr(self.fd)
         tty.setraw(self.fd)
@@ -310,13 +300,13 @@ MENU_ARGV = {"--help", "-h", "--list"}
 
 
 def main(argv: list[str]) -> int:
-    """The menu lives in `stratamoe`. This file is the library it is built on,
+    """The menu lives in `fissure`. This file is the library it is built on,
     plus the chat and the file tools behind --url: everything else is that
     engine's, so a bare run just says where the menu went."""
     if not argv or argv[0] in ("-h", "--help"):
         print((__doc__ or "").strip())
         print()
-        print("  the menu is `stratamoe`; this file only answers"
+        print("  the menu is `fissure`; this file only answers"
               " run --url / agent --url / harnesses")
         return 0
     return me.main(argv)

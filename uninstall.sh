@@ -1,13 +1,13 @@
 #!/bin/sh
-# stratamoe-uninstall -- remove an installed stratamoe
+# fissure-uninstall -- remove an installed fissure
 #
-#   stratamoe-uninstall             remove this install; your .gguf files are
+#   fissure-uninstall             remove this install; your .gguf files are
 #                                   moved to ~/models, so they survive
-#   stratamoe-uninstall --models    delete them instead
-#   stratamoe-uninstall --purge     also remove settings, logs, chat history and
+#   fissure-uninstall --models    delete them instead
+#   fissure-uninstall --purge     also remove settings, logs, chat history and
 #                                   the 'strata' entry in pi's models.json
-#   stratamoe-uninstall -n          print what it would remove, change nothing
-#   stratamoe-uninstall -y          do not ask
+#   fissure-uninstall -n          print what it would remove, change nothing
+#   fissure-uninstall -y          do not ask
 #
 # An install under /usr/local is root's, so its last two files cannot be
 # removed as yourself: this asks sudo for exactly those paths, and prints the
@@ -15,7 +15,7 @@
 # removed either way, so a refusal of sudo leaves no half-install.
 #
 # A .deb is dpkg's, so that job is apt's:
-#   sudo apt remove stratamoe-nvidia-cuda
+#   sudo apt remove fissure-nvidia-cuda
 # and this runs it when run as root with -y.
 #
 # From a checkout or an unpacked tarball, name the prefix:
@@ -32,27 +32,27 @@ dry=0
 
 usage() {
 	cat <<'USAGE'
-stratamoe-uninstall: remove an installed stratamoe
+fissure-uninstall: remove an installed fissure
 
-  stratamoe-uninstall            remove the launcher, docs and backend file
+  fissure-uninstall            remove the launcher, docs and backend file
                                  (any .gguf files are moved to ~/models first)
-  stratamoe-uninstall --models   delete those .gguf files as well
-  stratamoe-uninstall --purge    also delete settings, logs and chat history,
+  fissure-uninstall --models   delete those .gguf files as well
+  fissure-uninstall --purge    also delete settings, logs and chat history,
                                  and drop the 'strata' entry from pi's models.json
-  stratamoe-uninstall -n         dry run: say what would go, remove nothing
-  stratamoe-uninstall -y         do not ask before removing anything
-  stratamoe-uninstall -h         this text
+  fissure-uninstall -n         dry run: say what would go, remove nothing
+  fissure-uninstall -y         do not ask before removing anything
+  fissure-uninstall -h         this text
 
 An install in /usr/local belongs to root: this removes what you own, then asks
 sudo for the rest (or prints the command when sudo cannot ask).
 
 A .deb is removed with apt instead, because dpkg owns its files:
-  sudo apt remove stratamoe-nvidia-cuda
+  sudo apt remove fissure-nvidia-cuda
 
-Settings, logs and history live in $XDG_DATA_HOME/stratamoe (default
+Settings, logs and history live in $XDG_DATA_HOME/fissure (default
 ~/.local/share), and they are only removed when you pass --purge. A
 system-wide install keeps its models folder in
-$XDG_DATA_HOME/stratamoe/models, so --purge moves those .gguf files to
+$XDG_DATA_HOME/fissure/models, so --purge moves those .gguf files to
 ~/models first unless you also pass --models.
 USAGE
 }
@@ -68,7 +68,7 @@ while [ $# -gt 0 ]; do
 		exit 0
 		;;
 	*)
-		echo "stratamoe-uninstall: unknown option: $1" >&2
+		echo "fissure-uninstall: unknown option: $1" >&2
 		usage >&2
 		exit 2
 		;;
@@ -77,7 +77,7 @@ while [ $# -gt 0 ]; do
 done
 
 say() { printf '%s\n' "$*"; }
-warn() { printf 'stratamoe-uninstall: %s\n' "$*" >&2; }
+warn() { printf 'fissure-uninstall: %s\n' "$*" >&2; }
 
 # run a command, or only say it under -n
 run() {
@@ -108,7 +108,7 @@ else
 	conf_root=${XDG_CONFIG_HOME:-$owner_home/.config}
 	cache_root=${XDG_CACHE_HOME:-$owner_home/.cache}
 fi
-state=$data_root/stratamoe
+state=$data_root/fissure
 user_models=$state/models
 rescue_dir=$owner_home/models
 pi_config=$owner_home/.pi/agent/models.json
@@ -202,7 +202,7 @@ except ValueError:
     raise SystemExit(1)
 providers = data.get("providers") if isinstance(data, dict) else None
 if isinstance(providers, dict) and "strata" in providers:
-    backup = path.with_name(path.name + ".stratamoe-uninstall.bak")
+    backup = path.with_name(path.name + ".fissure-uninstall.bak")
     if not backup.exists():
         backup.write_text(path.read_text())
     del providers["strata"]
@@ -216,7 +216,7 @@ purge_state() {
 	# .gguf there is rescued before the folder goes
 	keep_models "$user_models"
 	# the easymoe folders are what versions before 0.3.0 wrote; cleared as well
-	for d in "$state" "$data_root/easymoe" "$conf_root/easymoe" "$cache_root/easymoe" "$cache_root/stratamoe"; do
+	for d in "$state" "$data_root/easymoe" "$conf_root/easymoe" "$cache_root/easymoe" "$cache_root/fissure"; do
 		[ -e "$d" ] || continue
 		if [ "$models" != 1 ] && [ -d "$d/models" ]; then
 			keep_models "$d/models"
@@ -229,24 +229,24 @@ purge_state() {
 
 # ------------------------------------------------------------- where it lives
 here=$(cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
-prefix=${PREFIX:-${STRATAMOE_PREFIX:-}}
+prefix=${PREFIX:-${FISSURE_PREFIX:-}}
 if [ -z "$prefix" ]; then
-	if [ "$(basename -- "$here")" = "bin" ] && [ -d "$(dirname -- "$here")/lib/stratamoe" ]; then
+	if [ "$(basename -- "$here")" = "bin" ] && [ -d "$(dirname -- "$here")/lib/fissure" ]; then
 		prefix=$(dirname -- "$here")
-	elif [ -d "$here/usr/lib/stratamoe" ] || [ -d "$here/lib/stratamoe" ]; then
+	elif [ -d "$here/usr/lib/fissure" ] || [ -d "$here/lib/fissure" ]; then
 		warn "this is the copy that ships in the package; nothing is installed from here."
 		warn "run the one install.sh put in place, or name a prefix:"
 		warn "    PREFIX=\$HOME/.local ./uninstall.sh"
 		exit 1
 	else
 		# run from a checkout: nothing lives here, but the .deb that does may
-		pkg=$(dpkg -l 'stratamoe-*' 2>/dev/null | awk '$1 == "ii" { print $2; exit }') || true
+		pkg=$(dpkg -l 'fissure-*' 2>/dev/null | awk '$1 == "ii" { print $2; exit }') || true
 		if [ -z "$pkg" ]; then
-			warn "cannot tell where stratamoe is installed."
+			warn "cannot tell where fissure is installed."
 			warn "name the prefix: PREFIX=\$HOME/.local ./uninstall.sh"
 			exit 1
 		fi
-		say "stratamoe is installed by the $pkg package, so dpkg owns these files."
+		say "fissure is installed by the $pkg package, so dpkg owns these files."
 		if [ "$me_uid" -ne 0 ]; then
 			if [ "$purge" = 1 ]; then
 				purge_state
@@ -276,10 +276,10 @@ if ! prefix=$(cd -- "$prefix" && pwd -P); then
 	warn "no such prefix: $prefix"
 	exit 1
 fi
-lib=$prefix/lib/stratamoe
+lib=$prefix/lib/fissure
 
-if [ ! -d "$lib" ] && [ ! -e "$prefix/bin/stratamoe" ]; then
-	say "nothing to remove: no stratamoe in $prefix"
+if [ ! -d "$lib" ] && [ ! -e "$prefix/bin/fissure" ]; then
+	say "nothing to remove: no fissure in $prefix"
 	if [ "$purge" = 1 ]; then
 		purge_state
 	fi
@@ -288,14 +288,14 @@ fi
 
 # ------------------------------------------------------------------ dpkg install
 pkg=""
-if command -v dpkg >/dev/null 2>&1 && [ -f "$lib/stratamoe.py" ]; then
-	pkg=$(dpkg -S "$lib/stratamoe.py" 2>/dev/null |
-		sed -n 's/^\(stratamoe-[a-z0-9][a-z0-9-]*\):.*/\1/p' | head -n 1) || true
+if command -v dpkg >/dev/null 2>&1 && [ -f "$lib/fissure.py" ]; then
+	pkg=$(dpkg -S "$lib/fissure.py" 2>/dev/null |
+		sed -n 's/^\(fissure-[a-z0-9][a-z0-9-]*\):.*/\1/p' | head -n 1) || true
 fi
 
 if [ -n "$pkg" ]; then
-	say "stratamoe is installed by the $pkg package, so dpkg owns these files."
-	# a .gguf dropped in /usr/lib/stratamoe/models is not dpkg's: rescue it
+	say "fissure is installed by the $pkg package, so dpkg owns these files."
+	# a .gguf dropped in /usr/lib/fissure/models is not dpkg's: rescue it
 	# before apt deletes the whole tree
 	keep_models "$lib/models"
 	if [ "$model_move_failed" = 1 ]; then
@@ -325,7 +325,7 @@ if [ -n "$pkg" ]; then
 		run apt-get remove -y "$pkg"
 		exit 0
 	fi
-	# the package owns /usr/bin/stratamoe-uninstall, so hand over and go
+	# the package owns /usr/bin/fissure-uninstall, so hand over and go
 	exec apt-get remove -y "$pkg"
 fi
 
@@ -335,9 +335,9 @@ if [ "$yes" != 1 ] && [ "$dry" != 1 ]; then
 		warn "no terminal to ask on: rerun with -y to remove it without asking."
 		exit 1
 	fi
-	say "this removes stratamoe from $prefix:"
-	say "  $prefix/bin/stratamoe  $prefix/bin/stratamoe-uninstall"
-	say "  $prefix/lib/stratamoe  $prefix/share/stratamoe  $prefix/share/doc/stratamoe"
+	say "this removes fissure from $prefix:"
+	say "  $prefix/bin/fissure  $prefix/bin/fissure-uninstall"
+	say "  $prefix/lib/fissure  $prefix/share/fissure  $prefix/share/doc/fissure"
 	[ "$purge" = 1 ] && say "  and your settings, logs and chat history (--purge)"
 	printf 'continue? [y/N] '
 	answer=""
@@ -354,9 +354,9 @@ fi
 # stop a launcher that is running from this prefix; the engine it started
 # is a separate install and is left alone
 if [ "$dry" != 1 ] && command -v pgrep >/dev/null 2>&1; then
-	pids=$(pgrep -f "$lib/stratamoe.py" 2>/dev/null || true)
+	pids=$(pgrep -f "$lib/fissure.py" 2>/dev/null || true)
 	if [ -n "$pids" ]; then
-		say "stopping stratamoe: $(printf '%s' "$pids" | tr '\n' ' ')"
+		say "stopping fissure: $(printf '%s' "$pids" | tr '\n' ' ')"
 		kill $pids 2>/dev/null || true
 		sleep 1
 		kill -9 $pids 2>/dev/null || true
@@ -372,11 +372,11 @@ if [ "$model_move_failed" = 1 ]; then
 	exit 1
 fi
 
-drop_file "$prefix/bin/stratamoe"
-drop_file "$prefix/bin/stratamoe-uninstall"
+drop_file "$prefix/bin/fissure"
+drop_file "$prefix/bin/fissure-uninstall"
 drop_tree "$lib"
-drop_tree "$prefix/share/stratamoe"
-drop_tree "$prefix/share/doc/stratamoe"
+drop_tree "$prefix/share/fissure"
+drop_tree "$prefix/share/doc/fissure"
 
 # ------------------------------------------------------------------ user state
 if [ "$purge" = 1 ]; then
@@ -392,7 +392,7 @@ if [ -z "$leftovers" ]; then
 	if [ "$dry" = 1 ]; then
 		say "(dry run: nothing was removed)"
 	else
-		say "removed stratamoe from $prefix"
+		say "removed fissure from $prefix"
 	fi
 	exit 0
 fi
@@ -425,7 +425,7 @@ if command -v sudo >/dev/null 2>&1; then
 	IFS=$old_ifs
 fi
 if [ "$escalated" = 1 ] && command -v sudo >/dev/null 2>&1; then
-	say "removed the rest with sudo: stratamoe is gone from $prefix"
+	say "removed the rest with sudo: fissure is gone from $prefix"
 	exit 0
 fi
 

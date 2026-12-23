@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""stratamoe -- a menu in front of the strata engine.
+"""fissure -- a menu in front of the strata engine.
 
-Type `stratamoe`, pick the installed model, poke the settings, press enter. The
+Type `fissure`, pick the installed model, poke the settings, press enter. The
 engine starts on the card its own setup configured -- same executable,
 same expert profile -- with the context, the KV format, the speculation window
 and the thread count you see on the screen. Then the session you picked talks to
 it: `pi` (the engine's model entry is rewritten with the reply ceiling you
 chose, so a tool call is no longer cut off at pi's 16k default), `chat` or
-`files` (stratamoe's terminal chat and tools, pointed at the engine with
+`files` (fissure's terminal chat and tools, pointed at the engine with
 `--url`), or `serve` (the OpenAI/Anthropic API left up).
 
 The models are the ones the engine's setup installed -- every
 `terminal/strata-*.json` beside its own configs -- plus every GGUF in the
 `models/` folder beside this file, or after a system-wide install in this
-user's `~/.local/share/stratamoe/models` (and under `$STRATAMOE_MODELS`, a
+user's `~/.local/share/fissure/models` (and under `$FISSURE_MODELS`, a
 `:`-separated list), split sets counted once, biggest first. A GGUF in
 `models/` has no config of its own, so one is built for it from an installed
 model: same engine, same library dirs,
 same tuned KV and speculation flags, plus the file itself. The expert profile is
 left out, because it is a measurement of the quant it was written for. A start
 writes a copy of the chosen model's config under
-`~/.local/share/stratamoe/configs` with your settings in its argv, so nothing
+`~/.local/share/fissure/configs` with your settings in its argv, so nothing
 the engine wrote is edited and `./start-amd.sh` keeps working exactly as before.
 
 The `settings` screen is the launcher's own numbers -- context, reply ceiling,
@@ -34,19 +34,19 @@ use are printed above the hint line, `p` prints the whole argv, `d` is the
 doctor (what is installed, what is answering, where the log is) and `a` asks one
 question and quit.
 
-    stratamoe                  interactive menu
-    stratamoe --list           print the installed models, then exit
-    stratamoe --session pi --model qwen4 --max 32768
-    stratamoe --attach http://127.0.0.1:8080 --session chat --ask "hi"
-    stratamoe --harnesses               # the agents it knows, and how each connects
-    stratamoe --session harness --harness qwen   # start the engine, hand over
-    stratamoe --set idle=900 --set kv=q4_0 --dry-run
+    fissure                  interactive menu
+    fissure --list           print the installed models, then exit
+    fissure --session pi --model qwen4 --max 32768
+    fissure --attach http://127.0.0.1:8080 --session chat --ask "hi"
+    fissure --harnesses               # the agents it knows, and how each connects
+    fissure --session harness --harness qwen   # start the engine, hand over
+    fissure --set idle=900 --set kv=q4_0 --dry-run
 
 `max tokens` is the reply ceiling: 32768 by default, 0 for "whatever the
 context leaves". pi caps every request at its model entry's `maxTokens`, and
 an entry without one gets 16384 -- which is the 16k a large `write` tool call
 runs into. This menu writes the number you pick into `~/.pi/agent/models.json`
-before pi starts, and hands it to stratamoe's chat as `--max`.
+before pi starts, and hands it to fissure's chat as `--max`.
 """
 
 from __future__ import annotations
@@ -66,8 +66,8 @@ from pathlib import Path
 
 HOME = Path.home()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import stratamoe_core as me  # noqa: E402  colours, sizes, the stars, and the chat behind --url
-import stratamoe_ui as menu  # noqa: E402  the raw terminal reader the menu is built on
+import fissure_core as me  # noqa: E402  colours, sizes, the stars, and the chat behind --url
+import fissure_ui as menu  # noqa: E402  the raw terminal reader the menu is built on
 
 # The engine's own install-root variable: the current spelling first, the
 # older one kept so an install that already exists still resolves.
@@ -99,13 +99,13 @@ VERSION = "0.5.2"
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
 # The folder this copy was installed into. `models/` below it is where a GGUF
-# goes, so setting up is: unpack, drop the file in, run stratamoe.
+# goes, so setting up is: unpack, drop the file in, run fissure.
 INSTALL = Path(__file__).resolve().parent
-UI_PY = INSTALL / "stratamoe_ui.py"   # not `UI`: the menu class below has that name
+UI_PY = INSTALL / "fissure_ui.py"   # not `UI`: the menu class below has that name
 PI_CONFIG = HOME / ".pi" / "agent" / "models.json"
-STATE = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "stratamoe"
+STATE = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "fissure"
 CONFIG_PATH = STATE / "config.json"
-# A package installed system-wide (`/usr/lib/stratamoe` after `dpkg -i`) is
+# A package installed system-wide (`/usr/lib/fissure` after `dpkg -i`) is
 # root's, so nobody else can drop a file in the `models/` beside it. There the
 # folder is this user's own, seeded with the same note, so "put your .gguf in
 # this folder" stays true for a `.deb` install too.
@@ -126,15 +126,8 @@ BACKENDS = {
     "sycl": {"label": "Intel Arc (Level Zero)", "env": {}},
     "metal": {"label": "Apple Metal", "env": {}},
 }
-BACKEND_FILE = Path("/usr/share/stratamoe/backend.json")
+BACKEND_FILE = Path("/usr/share/fissure/backend.json")
 _ACTIVE_BACKEND = "auto"
-
-# stratamoe's block letters, plus the two this name needs
-FONT = dict(menu.FONT)
-FONT.update({
-    "T": ["█▀▀▀█", "  █  ", "  ▀  "],
-    "R": ["█▀▀█ ", "█▄▄▀ ", "▀  ▀ "],
-})
 
 CTX_CHOICES = [8192, 16384, 32768, 65536]
 # the rungs above 64k are added per model, up to the file's own ceiling
@@ -144,7 +137,7 @@ MAX_CHOICES = [0, 8192, 16384, 32768, 49152, 65536]
 SESSION_CHOICES = ["pi", "chat", "files", "serve", "harness"]
 SESSION_HELP = {
     "pi": "coding agent, reply ceiling above 16k",
-    "chat": "stratamoe's terminal chat",
+    "chat": "fissure's terminal chat",
     "files": "chat + ls/read/grep/write/run here",
     "serve": "leave the API up",
     "harness": "start the API, hand over",
@@ -155,6 +148,11 @@ DEFAULT_HARNESS = "claude"
 def harness_label(name: str) -> str:
     spec = me.harness_spec(name)
     return spec.get("label") or name or DEFAULT_HARNESS
+
+
+def _hint_line(text: str, indent: int, width: int, code: str | None = None) -> str:
+    """One line under a panel, aligned with its left edge."""
+    return " " * indent + me.c(code or me.DIM, menu.fit(text, max(8, width)))
 
 
 def harness_note(name: str, session: str = "") -> str:
@@ -200,9 +198,8 @@ SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
 
 def splash() -> str:
-    """STRATA MOE in the same block letters stratamoe's banner uses."""
-    word = "STRATA MOE"
-    return "\n".join(" ".join(FONT[ch][row] for ch in word) for row in range(3))
+    """The FISSURE wordmark, six plain rows."""
+    return me.banner()
 
 
 def idle_text(seconds: int) -> str:
@@ -225,11 +222,11 @@ def ram_text(mib: int) -> str:
 def package_pin() -> dict:
     """The `backend.json` of the package that installed this copy.
 
-    Each package writes `share/stratamoe/backend.json`, so `stratamoe-amd-rocm`
-    and `stratamoe-nvidia-cuda` are not the same file with two names. A plain
+    Each package writes `share/fissure/backend.json`, so `fissure-amd-rocm`
+    and `fissure-nvidia-cuda` are not the same file with two names. A plain
     checkout has no such file and stays `auto`.
     """
-    path = Path(os.environ.get("STRATAMOE_BACKEND_FILE") or BACKEND_FILE).expanduser()
+    path = Path(os.environ.get("FISSURE_BACKEND_FILE") or BACKEND_FILE).expanduser()
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -242,9 +239,9 @@ def backend_from_file() -> str:
 
 
 def set_backend(name: str | None) -> str:
-    """Pin the backend for this run: --backend, then $STRATAMOE_BACKEND, then the package."""
+    """Pin the backend for this run: --backend, then $FISSURE_BACKEND, then the package."""
     global _ACTIVE_BACKEND
-    for candidate in (name, os.environ.get("STRATAMOE_BACKEND"), backend_from_file()):
+    for candidate in (name, os.environ.get("FISSURE_BACKEND"), backend_from_file()):
         back = (candidate or "").strip().lower()
         if back in BACKENDS:
             _ACTIVE_BACKEND = back
@@ -276,7 +273,7 @@ def backend_label() -> str:
 # ---------------------------------------------------------------- the engine
 
 def model_dirs() -> list[Path]:
-    """The folders searched for plain GGUFs: `$STRATAMOE_MODELS`, then the one
+    """The folders searched for plain GGUFs: `$FISSURE_MODELS`, then the one
     a GGUF goes in, then any of that folder's other homes, then `~/models` for
     a setup made before it.
 
@@ -284,7 +281,7 @@ def model_dirs() -> list[Path]:
     setup wrote; these are the files that have no config yet.
     """
     dirs: list[Path] = []
-    for piece in (os.environ.get("STRATAMOE_MODELS") or "").split(os.pathsep):
+    for piece in (os.environ.get("FISSURE_MODELS") or "").split(os.pathsep):
         if piece.strip():
             dirs.append(Path(piece.strip()).expanduser())
     dirs.append(MODELS)
@@ -317,7 +314,7 @@ def models_dir() -> Path:
 
     `models/` beside the launcher is the one place, so a package that was just
     unpacked needs no setup at all; under a system-wide install
-    (`/usr/lib/stratamoe`, root's) it is `~/.local/share/stratamoe/models`
+    (`/usr/lib/fissure`, root's) it is `~/.local/share/fissure/models`
     instead, made on the first run and holding the same note. `~/models` is the
     last resort if neither can be written.
     """
@@ -708,10 +705,10 @@ def ensure_tokenizer(model: dict) -> Path:
     if (tokenizer / "vocab.json").is_file():
         return tokenizer
     pack = tokenizer.parent if tokenizer.name == "tokenizer" else tokenizer
-    print("  " + me.c("33", f"the tokenizer is missing ({tokenizer}): building it"), flush=True)
+    print("  " + me.c(me.AMBER, f"the tokenizer is missing ({tokenizer}): building it"), flush=True)
     python = VENV_PY if VENV_PY.is_file() else Path(sys.executable)
     if not TOKENIZER_TOOL.is_file():
-        raise SystemExit(me.c("31", "stratamoe: the engine's tokenizer tool is not here.")
+        raise SystemExit(me.c(me.RED, "fissure: the engine's tokenizer tool is not here.")
                          + f"\n  {TOKENIZER_TOOL}"
                          + "\n  the engine install looks incomplete: run its setup again")
     run = subprocess.run([str(python), str(TOKENIZER_TOOL), "--gguf", str(model["path"]),
@@ -719,12 +716,12 @@ def ensure_tokenizer(model: dict) -> Path:
     built = pack / "tokenizer"
     if not (built / "vocab.json").is_file():
         said = (run.stderr or run.stdout or "").strip().splitlines()[-6:]
-        raise SystemExit(me.c("31", "stratamoe: the tokenizer could not be built.")
+        raise SystemExit(me.c(me.RED, "fissure: the tokenizer could not be built.")
                          + "".join("\n  " + line for line in said)
                          + "\n  build it by hand with the engine's own tool:"
                          + f"\n  {python} {TOKENIZER_TOOL} --gguf {model['path']} --out {pack}")
     model["config"]["tokenizer"] = str(built)
-    print("  " + me.c("32", f"tokenizer built: {built}"), flush=True)
+    print("  " + me.c(me.TEAL, f"tokenizer built: {built}"), flush=True)
     return built
 
 
@@ -745,7 +742,7 @@ def with_card_env(cmd: list[str]) -> list[str]:
     if os.name != "posix" or not ENV_SH.is_file():
         return cmd
     return ["bash", "-c", 'source "$1" || exit 1; shift; exec "$@"',
-            "stratamoe", str(ENV_SH), *cmd]
+            "fissure", str(ENV_SH), *cmd]
 
 
 def _in_render_group() -> bool:
@@ -769,13 +766,13 @@ def ensure_card_access(argv: list[str]) -> None:
     kfd = Path("/dev/kfd")
     if not kfd.exists() or os.access(kfd, os.R_OK | os.W_OK):
         return
-    if os.environ.get("STRATAMOE_CARD_SHELL") == "1" or not _in_render_group():
+    if os.environ.get("FISSURE_CARD_SHELL") == "1" or not _in_render_group():
         print("  note: /dev/kfd is not readable here. Log out and back in, or run"
               " `newgrp render` first: the engine needs the card.", file=sys.stderr)
         return
     if not shutil.which("sg"):
         return
-    env = dict(os.environ, STRATAMOE_CARD_SHELL="1")
+    env = dict(os.environ, FISSURE_CARD_SHELL="1")
     os.execvpe("sg", ["sg", "render", "-c",
                       shlex.join([sys.executable, str(Path(__file__).resolve()), *argv])], env)
 
@@ -815,7 +812,7 @@ def start_engine(model: dict, settings: dict) -> subprocess.Popen:
     log = log_path(model, settings)
     log.parent.mkdir(parents=True, exist_ok=True)
     fh = log.open("ab")
-    fh.write(f"\n=== stratamoe started {time.strftime('%Y-%m-%d %H:%M:%S')}\n".encode())
+    fh.write(f"\n=== fissure started {time.strftime('%Y-%m-%d %H:%M:%S')}\n".encode())
     fh.flush()
     # its own session: a Ctrl+C meant for the chat must not end the engine
     # half-way through a load, and our own stop sends SIGTERM, which the
@@ -828,7 +825,7 @@ def start_engine(model: dict, settings: dict) -> subprocess.Popen:
 
 def wait_ready(base: str, proc: subprocess.Popen, log: Path,
                timeout: float = 300.0, lazy: bool = False) -> None:
-    """Wait for the API, with stratamoe's star field instead of a blank minute."""
+    """Wait for the API, with fissure's star field instead of a blank minute."""
     began = time.monotonic()
     art = me.LoadingArt("loading the model into the card")
     shown = -1
@@ -838,8 +835,8 @@ def wait_ready(base: str, proc: subprocess.Popen, log: Path,
             if proc.poll() is not None:
                 art.clear()
                 for line in tail(log):
-                    print("  " + me.c("2", line))
-                raise SystemExit(me.c("31", "stratamoe: the engine exited while loading.")
+                    print("  " + me.c(me.DIM, line))
+                raise SystemExit(me.c(me.RED, "fissure: the engine exited while loading.")
                                  + f"\n  the whole log: {log}")
             body = probe(base)
             # --lazy answers /health before anything is loaded: the API is up,
@@ -853,8 +850,8 @@ def wait_ready(base: str, proc: subprocess.Popen, log: Path,
                     bits.append(f"{window} token window")
                 if body.get("loaded") is False:
                     bits.append("loads on the first request")
-                print("  " + me.c("32", bits[0])
-                      + me.c("2", "  ·  " + "  ·  ".join(bits[1:]) if len(bits) > 1 else ""),
+                print("  " + me.c(me.TEAL, bits[0])
+                      + me.c(me.DIM, "  ·  " + "  ·  ".join(bits[1:]) if len(bits) > 1 else ""),
                       flush=True)
                 return
             seconds = int(time.monotonic() - began)
@@ -863,9 +860,9 @@ def wait_ready(base: str, proc: subprocess.Popen, log: Path,
                 art.draw(f"{label} · {seconds} s")
             elif seconds // 5 != shown:
                 shown = seconds // 5
-                print("  " + me.c("2", f"{label} … {seconds} s"), flush=True)
+                print("  " + me.c(me.DIM, f"{label} … {seconds} s"), flush=True)
             time.sleep(0.4)
-        raise SystemExit(me.c("31", "stratamoe: the engine did not become ready in "
+        raise SystemExit(me.c(me.RED, "fissure: the engine did not become ready in "
                                    f"{int(timeout)} s.")
                          + f"\n  the log: {log}")
     finally:
@@ -908,12 +905,12 @@ def publish_pi(base: str, model: dict, settings: dict) -> None:
         try:
             data = json.loads(PI_CONFIG.read_text() or "{}")
         except ValueError as exc:
-            raise SystemExit(me.c("31", f"stratamoe: {PI_CONFIG} is not valid JSON: {exc}"))
+            raise SystemExit(me.c(me.RED, f"fissure: {PI_CONFIG} is not valid JSON: {exc}"))
         if not isinstance(data, dict):
-            raise SystemExit(me.c("31", f"stratamoe: {PI_CONFIG} is not an object"))
+            raise SystemExit(me.c(me.RED, f"fissure: {PI_CONFIG} is not an object"))
     providers = data.setdefault("providers", {})
     if not isinstance(providers, dict):
-        raise SystemExit(me.c("31", f"stratamoe: providers in {PI_CONFIG} is not an object"))
+        raise SystemExit(me.c(me.RED, f"fissure: providers in {PI_CONFIG} is not an object"))
     ctx = int(settings["ctx"])
     ceiling = int(settings["max"]) or ctx
     providers["strata"] = {
@@ -926,7 +923,7 @@ def publish_pi(base: str, model: dict, settings: dict) -> None:
             "maxTokens": ceiling,
         }],
     }
-    backup = PI_CONFIG.with_name(PI_CONFIG.name + ".stratamoe.bak")
+    backup = PI_CONFIG.with_name(PI_CONFIG.name + ".fissure.bak")
     if PI_CONFIG.is_file() and not backup.exists():
         backup.write_bytes(PI_CONFIG.read_bytes())
     PI_CONFIG.parent.mkdir(parents=True, exist_ok=True)
@@ -942,7 +939,7 @@ def run_session(model: dict, settings: dict, attach_to: str | None = None,
     try:
         live = probe(base)
         if attach_to and not live:
-            raise SystemExit(me.c("31", f"stratamoe: nothing answering at {base}."))
+            raise SystemExit(me.c(me.RED, f"fissure: nothing answering at {base}."))
         if live and live.get("loaded"):
             attached = True                 # somebody's engine already owns this port
             shown = dict(settings)
@@ -959,9 +956,9 @@ def run_session(model: dict, settings: dict, attach_to: str | None = None,
         return _session(model, shown, base, ask, proc, attached)
     finally:
         if attached:
-            print("\n  " + me.c("2", "the engine was already up; left running"))
+            print("\n  " + me.c(me.DIM, "the engine was already up; left running"))
         elif proc is not None:
-            print("\n  " + me.c("2", "stopping the engine"))
+            print("\n  " + me.c(me.DIM, "stopping the engine"))
             stop_engine(proc)
 
 
@@ -974,31 +971,31 @@ def _card(model: dict, settings: dict, base: str, engine: str | None = None) -> 
     """
     print()
     for line in splash().splitlines():
-        print("  " + me.c("36", line))
-    print("  " + me.c("2", backend_label()))
+        print("  " + me.c(me.ORANGE, line))
+    print("  " + me.c(me.DIM, backend_label()))
     print()
     replies = "the window" if not settings["max"] else str(settings["max"]) + " tokens"
     if engine is not None:
-        print("    engine   " + engine + me.c("2", "   ·   already running, left as it is"))
-        print("    window   " + str(int(settings["ctx"])) + " tokens" + me.c("2",
+        print("    engine   " + engine + me.c(me.DIM, "   ·   already running, left as it is"))
+        print("    window   " + str(int(settings["ctx"])) + " tokens" + me.c(me.DIM,
               f"  ·  replies up to {replies}"))
     else:
-        print("    model    " + model["title"] + me.c("2", f"  {me.human(model['bytes'])}"
+        print("    model    " + model["title"] + me.c(me.DIM, f"  {me.human(model['bytes'])}"
                                                       + (f" · {model['arch']}" if model.get("arch") else "")))
-        print("    window   " + f"{int(settings['ctx'])} tokens" + me.c("2",
+        print("    window   " + f"{int(settings['ctx'])} tokens" + me.c(me.DIM,
               f"  ·  replies up to {replies}"))
-        print("    engine   " + f"kv {settings['kv']}" + me.c("2",
+        print("    engine   " + f"kv {settings['kv']}" + me.c(me.DIM,
               " · whole window" if settings["kv_whole"] else " · grows with the chat")
-              + me.c("2", f"  ·  window {settings['window']}  ·  threads {settings['threads']}"))
+              + me.c(me.DIM, f"  ·  window {settings['window']}  ·  threads {settings['threads']}"))
         if int(settings["idle"] or 0) > 0:
-            print("    idle     " + me.c("2",
+            print("    idle     " + me.c(me.DIM,
                   f"unloads the model after {idle_text(int(settings['idle']))} quiet"))
-    print("    openai   " + base + "/v1" + me.c("2", "   ·   /v1/chat/completions, /v1/responses"))
+    print("    openai   " + base + "/v1" + me.c(me.DIM, "   ·   /v1/chat/completions, /v1/responses"))
     if engine is None and model.get("config_path") is None:
-        print("    config   " + me.c("2", "built here: the installed engine, this file, its own cache")
-              + me.c("2", f"  ·  {menu.short_path(str(model['source']))}"))
+        print("    config   " + me.c(me.DIM, "built here: the installed engine, this file, its own cache")
+              + me.c(me.DIM, f"  ·  {menu.short_path(str(model['source']))}"))
     if engine is None and model.get("tokenizer_note"):
-        print("    " + me.c("33", "tokenizer: " + model["tokenizer_note"]))
+        print("    " + me.c(me.AMBER, "tokenizer: " + model["tokenizer_note"]))
     print()
     # a piped run buffers: without this the progress lines below arrive first
     sys.stdout.flush()
@@ -1016,15 +1013,15 @@ def _harness_session(settings: dict, base: str, model: dict, model_id: str,
     name = str(settings.get("harness") or DEFAULT_HARNESS)
     spec = me.harness_spec(name)
     if not spec:
-        raise SystemExit(me.c("31", f"stratamoe: no harness named {name!r}.")
-                         + "\n  stratamoe --harnesses lists them")
+        raise SystemExit(me.c(me.RED, f"fissure: no harness named {name!r}.")
+                         + "\n  fissure --harnesses lists them")
     url = base.rstrip("/") + "/v1"
     ctx = int(settings["ctx"])
     if spec.get("kind") in ("sdk", "manual"):
         print(me.harness_pointer(name, url, model_id, ctx), flush=True)
         if attached:
             return 0
-        print("  " + me.c("2", "press enter to stop the engine"), flush=True)
+        print("  " + me.c(me.DIM, "press enter to stop the engine"), flush=True)
         try:
             sys.stdin.readline()
         except (KeyboardInterrupt, OSError):
@@ -1034,22 +1031,22 @@ def _harness_session(settings: dict, base: str, model: dict, model_id: str,
     binary = shutil.which(command[0]) if command else None
     if not binary:
         wanted = command[0] if command else name
-        raise SystemExit(me.c("31", f"stratamoe: {wanted} is not on PATH.")
+        raise SystemExit(me.c(me.RED, f"fissure: {wanted} is not on PATH.")
                          + "\n  h in the menu lists what is installed"
-                         + "\n  session `chat` or `files` uses stratamoe's own chat instead")
+                         + "\n  session `chat` or `files` uses fissure's own chat instead")
     try:
         env, extra, notes = me.prepare_harness(name, url, model_id, ctx)
     except me.HarnessNeedsConfig as exc:
-        print("  " + me.c("33", str(exc)), flush=True)
+        print("  " + me.c(me.AMBER, str(exc)), flush=True)
         return 0
     argv = [binary] + command[1:] + extra
     print()
-    print("  " + me.c("1", spec.get("label") or name) + "  →  " + base
-          + me.c("2", f"   model {model_id}"))
+    print("  " + me.c(me.BOLD_ORANGE, spec.get("label") or name) + "  →  " + base
+          + me.c(me.DIM, f"   model {model_id}"))
     for note in notes:
-        print("  " + me.c("2", note))
+        print("  " + me.c(me.DIM, note))
     print()
-    print("  " + me.c("2", " ".join(shlex.quote(a) for a in argv)), flush=True)
+    print("  " + me.c(me.DIM, " ".join(shlex.quote(a) for a in argv)), flush=True)
     try:
         return subprocess.run(argv, env={**os.environ, **env}).returncode
     except KeyboardInterrupt:
@@ -1068,7 +1065,7 @@ def _session(model: dict, settings: dict, base: str, ask: str | None,
         if attached:
             return 0
         idle = int(settings["idle"] or 0)
-        print("  " + me.c("1", "serving") + "  " + me.c("2",
+        print("  " + me.c(me.BOLD_ORANGE, "serving") + "  " + me.c(me.DIM,
               "Ctrl-C stops it" + (f"  ·  unloads after {idle_text(idle)} quiet" if idle else "")),
               flush=True)
         print(flush=True)
@@ -1081,11 +1078,11 @@ def _session(model: dict, settings: dict, base: str, ask: str | None,
     if session == "pi":
         binary = pi_binary()
         if not (Path(binary).is_file() or shutil.which(binary)):
-            raise SystemExit(me.c("31", "stratamoe: pi is not installed.")
-                             + "\n  session `chat` or `files` uses stratamoe's own chat instead")
+            raise SystemExit(me.c(me.RED, "fissure: pi is not installed.")
+                             + "\n  session `chat` or `files` uses fissure's own chat instead")
         publish_pi(base, model, settings)
         cmd = [binary, "--provider", "strata", "--model", model["name"]]
-        print("  " + me.c("2", " ".join(cmd)) + "\n", flush=True)
+        print("  " + me.c(me.DIM, " ".join(cmd)) + "\n", flush=True)
         return subprocess.run(cmd).returncode
     sub = "agent" if session == "files" else "run"
     cmd = [sys.executable, str(UI_PY), sub, "--url", base,
@@ -1098,7 +1095,7 @@ def _session(model: dict, settings: dict, base: str, ask: str | None,
             cmd += ["--yolo"]
     if ask:
         cmd += ["--ask", ask]
-    print("  " + me.c("2", " ".join(shlex.quote(c) for c in cmd[1:])) + "\n", flush=True)
+    print("  " + me.c(me.DIM, " ".join(shlex.quote(c) for c in cmd[1:])) + "\n", flush=True)
     return subprocess.run(cmd).returncode
 
 
@@ -1385,15 +1382,29 @@ class UI:
                 "engine": self.frame_engine, "doctor": self.frame_doctor,
                 "harness": self.frame_harness}[self.screen]()
 
-    def header(self, compact: bool = False) -> list[str]:
-        cols, _ = shutil.get_terminal_size((80, 24))
+    def header(self, compact: bool = False, subtitle: str = "") -> list[str]:
+        cols, rows = shutil.get_terminal_size((80, 24))
         out = [""]
-        art = splash()
-        if not compact and cols >= len(art.splitlines()[0]) + 2:
-            for line in art.splitlines():
-                out.append("  " + me.c("36", line))
-        else:
-            out.append("  " + me.c("36", "STRATA MOE"))
+        art_w = len(me.FISSURE_ART[0])
+        if not compact and rows >= 21 and cols >= art_w + 4:
+            indent = " " * max(0, (cols - art_w) // 2)
+            for color, line in zip(me.FISSURE_ART_COLORS, me.FISSURE_ART):
+                out.append(indent + me.c(color, line))
+            out.append("")
+            tag = menu.clip(f"local MoE inference · v{VERSION} · ROCm/HIP · CUDA · "
+                            "Level Zero · Metal", max(10, cols - 2))
+            out.append(" " * max(0, (cols - len(tag)) // 2) + me.c(me.DIM, tag))
+            out.append("")
+            return out
+        if compact:
+            out.append(" " + me.c(me.BOLD_ORANGE, "◆ FISSURE")
+                       + me.c(me.DIM, " · " + subtitle))
+            out.append("   " + me.c(me.DIM, menu.clip(self.model["title"],
+                                                    max(16, cols - 4))))
+            out.append("")
+            return out
+        out.append("  " + me.c(me.BOLD_ORANGE, "◆ FISSURE")
+                   + me.c(me.DIM, " · " + (subtitle or "big MoE on the strata engine")))
         engine = backend_short()
         title = ""
         for candidate in (f"big MoE on {engine} · pick a model, set the ceiling",
@@ -1402,41 +1413,53 @@ class UI:
             title = candidate
             if cols >= len(candidate) + 2:
                 break
-        out.append("  " + me.c("2", menu.fit(title, max(20, cols - 2))))
+        out.append("  " + me.c(me.DIM, menu.clip(title, max(20, cols - 2))))
         out.append("")
         return out
 
     def frame_models(self) -> list[str]:
         cols, rows = shutil.get_terminal_size((80, 24))
+        width = me.frame_width(cols)
+        indent = me.frame_indent(cols, width)
+        inner = max(10, width - 4)
         out = self.header()
-        if cols >= 74:
-            hint = f"   {len(self.models)} installed   ↑↓ ⏎   h harnesses   d doctor   q"
-        elif cols >= 62:
-            hint = f"   {len(self.models)} installed   ↑↓ ⏎   d doctor   q"
-        else:
-            hint = f"   {len(self.models)} installed   ↑↓ ⏎  q"
-        out.append("  " + me.c("1", "models") + me.c("2", menu.fit(hint, max(12, cols - 10))))
-        out.append("")
         borrowed = sum(1 for m in self.models if not m.get("config_path"))
-        height = max(3, rows - (12 if borrowed else 11))
+        tail = [
+            "",
+            _hint_line("↑↓ move · Enter select · h harnesses · d doctor · q quit",
+                       indent, width),
+        ]
+        if self.notice:
+            tail.append(_hint_line("✖ " + self.notice, indent, width, me.RED))
+        extra = 2 if borrowed else 0
+        height = max(3, rows - 1 - len(out) - 2 - len(tail) - extra)
+        if len(self.models) > height:
+            height = max(3, height - 1)       # the "N of T" line sits in the panel
         start = max(0, min(self.sel - height // 2, len(self.models) - height))
-        has_arch = cols >= 62
-        name_w = max(14, min(44, cols - (30 if has_arch else 18)))
+        has_arch = inner >= 46
+        name_w = max(14, min(44, inner - (25 if has_arch else 13)))
+        body: list[str] = []
         for i in range(start, min(len(self.models), start + height)):
             m = self.models[i]
-            row = f"{menu.fit(m['title'], name_w)} {me.human(m['bytes']):>9}"
+            title = menu.fit(m["title"], name_w)
+            size = f"{me.human(m['bytes']):>9}"
+            if i == self.sel:
+                row = (me.c(me.ORANGE, "▸") + " " + me.c(me.BOLD_WHITE, title)
+                       + "  " + me.c(me.DIM, size))
+            else:
+                row = "  " + me.c(me.WHITE, title) + "  " + me.c(me.DIM, size)
             if has_arch:
-                row += "  " + menu.fit(m.get("arch") or "", 10)
-            out.append("  " + (me.c("36", "▸ " + row) if i == self.sel else "  " + row))
+                row += "  " + me.c(me.DIM, menu.fit(m.get("arch") or "", 10))
+            body.append(row)
         if len(self.models) > height:
-            out.append("  " + me.c("2", f"{self.sel + 1} of {len(self.models)}"))
+            body.append(me.c(me.DIM, f"{self.sel + 1} of {len(self.models)}"))
         if borrowed:
             folders = ", ".join(menu.short_path(str(d)) for d in model_dirs())
-            out.append("  " + me.c("2", menu.fit(
-                f"{borrowed} from {folders} · their config is built here", max(20, cols - 4))))
-        if self.notice:
-            out.append("")
-            out.append("  " + me.c("33", menu.fit(self.notice, max(20, cols - 4))))
+            body.append("")
+            body.append(me.c(me.DIM, menu.fit(
+                f"{borrowed} from {folders} · their config is built here", inner)))
+        out.extend(" " * indent + line for line in me.panel("Models", body, width))
+        out.extend(tail)
         return out
 
     def flags(self) -> list[str]:
@@ -1444,51 +1467,53 @@ class UI:
 
     def frame_rows(self, title: str, entries: list[tuple[str, str, str, str]],
                    sel: int, hint: str) -> list[str]:
-        """The settings and the engine screen share their frame."""
+        """The settings and the engine screen share their Fissure panel."""
         cols, rows = shutil.get_terminal_size((80, 24))
-        out = self.header(compact=True)
-        out.append("  " + me.c("1", title)
-                   + me.c("2", "   " + menu.fit(self.model["title"], max(16, cols - 16))))
-        out.append("")
+        width = me.frame_width(cols)
+        indent = me.frame_indent(cols, width)
+        inner = max(10, width - 4)
+        out = self.header(compact=True, subtitle=title)
         tail = [
             "",
-            "  " + me.c("2", "flags  ") + menu.fit(" ".join(self.flags()), max(16, cols - 10)),
+            _hint_line("flags  " + " ".join(self.flags()), indent, width),
             "",
-            "  " + me.c("2", menu.fit(hint, max(20, cols - 4))),
+            _hint_line(hint, indent, width),
         ]
         if self.notice:
-            tail.insert(0, "  " + me.c("33", menu.fit(self.notice, max(20, cols - 4))))
-        room = max(3, rows - 1 - len(out) - len(tail))
-        gap = True
-        if len(entries) + 1 <= room:
-            body = len(entries)
-        elif len(entries) <= room:
-            body, gap = len(entries), False
-        else:
-            body, gap = max(3, room - 1), False
-        start = max(0, min(sel - body // 2, len(entries) - body))
-        # "  " + marker + name(12) + value(16) + separators = 34 columns
-        note_w = cols - 34
-        for i in range(start, min(len(entries), start + body)):
+            tail.insert(0, _hint_line("✖ " + self.notice, indent, width, me.RED))
+        room = max(3, rows - 1 - len(out) - 2 - len(tail))
+        if len(entries) > room:
+            room = max(3, room - 1)       # the "N-M of T" line sits in the panel
+        start = max(0, min(sel - room // 2, len(entries) - room))
+        note_w = inner - 32
+        body: list[str] = []
+        for i in range(start, min(len(entries), start + room)):
             name, value, note, _kind = entries[i]
-            line = f"{'▸' if i == sel else ' '} {menu.fit(name, 12)} {menu.fit(value, 16)}"
+            name_p = menu.fit(name, 12)
+            value_p = menu.fit(value, 16)
+            if i == sel:
+                line = (me.c(me.ORANGE, "▸") + " " + me.c(me.BOLD_WHITE, name_p)
+                        + " " + me.c(me.WHITE, value_p))
+            else:
+                line = ("  " + me.c(me.WHITE, name_p) + " "
+                        + me.c(me.TEAL, value_p))
             if note_w > 6:
-                line += " " + menu.fit(note, note_w)
-            out.append("  " + (me.c("36", line) if i == sel else line))
-        if len(entries) > body:
-            out.append("  " + me.c("2", f"{start + 1}-{min(len(entries), start + body)}"
-                                    f" of {len(entries)}"))
-        elif gap:
-            out.append("")
+                line += " " + me.c(me.DIM, menu.fit(note, note_w))
+            body.append(line)
+        if len(entries) > room:
+            body.append(me.c(me.DIM, f"{start + 1}-{min(len(entries), start + room)}"
+                                      f" of {len(entries)}"))
+        out.extend(" " * indent + line
+                   for line in me.panel(title.capitalize(), body, width))
         out.extend(tail)
         return out
 
     def frame_settings(self) -> list[str]:
-        hint = "↑↓ move  ←→ value  e edit  ⏎ start  a ask  x engine  p plan  esc back"
+        hint = "↑↓ move ←→ value e edit ⏎ start a ask x engine p plan Esc back"
         return self.frame_rows("settings", self.settings_rows(), self.set_sel, hint)
 
     def frame_engine(self) -> list[str]:
-        hint = "↑↓ move  ←→ value  e edit  ⏎ start  p plan  esc back"
+        hint = "↑↓ move ←→ value e edit ⏎ start p plan Esc back"
         return self.frame_rows("engine", self.engine_rows(), self.set_sel, hint)
 
     def harness_rows(self) -> list[tuple[str, str, str, str]]:
@@ -1509,35 +1534,49 @@ class UI:
 
     def frame_harness(self) -> list[str]:
         cols, rows = shutil.get_terminal_size((80, 24))
+        width = me.frame_width(cols)
+        indent = me.frame_indent(cols, width)
+        inner = max(10, width - 4)
         entries = self.harness_rows()
-        out = self.header(compact=True)
-        out.append("  " + me.c("1", "harnesses")
-                   + me.c("2", menu.fit(f"   {len(entries)} known · ⏎ start with one",
-                                        max(20, cols - 14))))
-        out.append("")
-        height = max(4, rows - 9)
+        out = self.header(compact=True, subtitle="harnesses")
+        height = max(4, rows - 1 - len(out) - 2 - 4)
+        if len(entries) > height:
+            height = max(3, height - 1)
         start = max(0, min(self.set_sel - height // 2, len(entries) - height))
+        key_w = 15
+        label_w = min(26, max(12, inner - key_w - 15))
+        body: list[str] = []
         for i in range(start, min(len(entries), start + height)):
             key, label, state, _how = entries[i]
-            line = f"{menu.fit(key, 15)} {menu.fit(label, 26)} {state}"
-            out.append("  " + (me.c("36", "▸ " + line) if i == self.set_sel
-                              else "  " + line))
+            key_p = menu.fit(key, key_w)
+            label_p = menu.fit(label, label_w)
+            good = state in ("installed", "snippet")
+            state_c = me.c(me.TEAL if good else me.DIM, state)
+            if i == self.set_sel:
+                line = (me.c(me.ORANGE, "▸") + " " + me.c(me.BOLD_WHITE, key_p)
+                        + " " + me.c(me.WHITE, label_p) + " " + state_c)
+            else:
+                line = ("  " + me.c(me.WHITE, key_p) + " "
+                        + me.c(me.WHITE, label_p) + " " + state_c)
+            body.append(line)
         if len(entries) > height:
-            out.append("  " + me.c("2", f"{self.set_sel + 1} of {len(entries)}"))
+            body.append(me.c(me.DIM, f"{self.set_sel + 1} of {len(entries)}"))
         chosen = entries[self.set_sel] if entries else ("", "", "", "")
+        body.append("")
+        body.append(me.c(me.AMBER, menu.fit(chosen[3], inner)))
+        out.extend(" " * indent + line for line in me.panel("Harnesses", body, width))
         out.append("")
-        out.append("  " + me.c("2", menu.fit(chosen[3], max(20, cols - 4))))
-        out.append("  " + me.c("2", menu.fit("⏎ start the engine and hand over   esc back",
-                                            max(20, cols - 4))))
+        out.append(_hint_line("↑↓ move · Enter start the engine and hand over · Esc back",
+                              indent, width))
         return out
 
     def frame_doctor(self) -> list[str]:
         """What is installed, what a start would use, and what is answering now."""
         cols, rows = shutil.get_terminal_size((80, 24))
-        out = self.header(compact=True)
-        out.append("  " + me.c("1", "doctor")
-                   + me.c("2", "   what a start would do, and what is answering"))
-        out.append("")
+        width = me.frame_width(cols)
+        indent = me.frame_indent(cols, width)
+        inner = max(10, width - 4)
+        out = self.header(compact=True, subtitle="doctor")
         s = self.s
         base = f"http://127.0.0.1:{int(s['port'])}"
         live = probe(base)
@@ -1566,21 +1605,24 @@ class UI:
             ("pi", f"{PI_CONFIG} · maxTokens {ceiling}"),
             ("log", str(log_path(self.model, s))),
         ]
+        body: list[str] = []
         for label, value in lines:
-            out.append("  " + me.c("2", menu.fit(label, 10))
-                       + menu.fit(value, max(16, cols - 14)))
+            body.append(me.c(me.DIM, menu.fit(label, 10)) + " "
+                        + me.c(me.WHITE, menu.fit(value, max(8, inner - 12))))
         log = log_path(self.model, s)
         recent = tail(log, 4)
-        out.append("")
-        out.append("  " + me.c("1", "log tail"))
+        body.append("")
+        body.append(me.c(me.BOLD_ORANGE, "log tail"))
         if not recent:
-            out.append("  " + me.c("2", "nothing logged for this port yet"))
+            body.append(me.c(me.DIM, "nothing logged for this port yet"))
         for line in recent:
-            out.append("  " + me.c("2", menu.clip(line, max(16, cols - 4))))
-        tail_hint = ["", "  " + me.c("2", menu.fit("esc back   q quit", max(20, cols - 4)))]
-        if len(out) + len(tail_hint) > rows - 1:
-            out = out[: max(6, rows - 1 - len(tail_hint))]
-        out.extend(tail_hint)
+            body.append(me.c(me.DIM, menu.fit(line, inner)))
+        room = rows - 1 - len(out) - 2 - 2
+        if len(body) > room:
+            body = body[:max(1, room)]
+        out.extend(" " * indent + line for line in me.panel("Doctor", body, width))
+        out.append("")
+        out.append(_hint_line("Esc back · q quit", indent, width))
         return out
 
     def draw(self) -> None:
@@ -1594,22 +1636,22 @@ class UI:
 
     # -- running -------------------------------------------------------
     def plan(self) -> None:
-        """Print the whole argv a start would run, like `stratamoe plan`."""
+        """Print the whole argv a start would run, like `fissure plan`."""
         self.term.leave()
         try:
             print()
-            for line in splash().splitlines():
-                print("  " + me.c("36", line))
+            for color, line in zip(me.FISSURE_ART_COLORS, me.FISSURE_ART):
+                print("  " + me.c(color, line))
             print()
-            print("  " + me.c("2", "config  ") + str(derived_config(self.model, self.s)))
-            print("  " + me.c("2", "engine  ") + " ".join(
+            print("  " + me.c(me.DIM, "config  ") + str(derived_config(self.model, self.s)))
+            print("  " + me.c(me.DIM, "engine  ") + " ".join(
                 shlex.quote(a) for a in engine_args(self.model, self.s)))
-            print("  " + me.c("2", "server  ") + " ".join(
+            print("  " + me.c(me.DIM, "server  ") + " ".join(
                 shlex.quote(a) for a in server_argv(self.model, self.s)))
             print()
-            print("  " + me.c("2", "log     ") + str(log_path(self.model, self.s)))
+            print("  " + me.c(me.DIM, "log     ") + str(log_path(self.model, self.s)))
             print()
-            sys.stdout.write("  " + me.c("2", "press enter to go back"))
+            sys.stdout.write("  " + me.c(me.DIM, "press enter to go back"))
             sys.stdout.flush()
             sys.stdin.readline()
         except (KeyboardInterrupt, OSError):
@@ -1652,7 +1694,7 @@ class UI:
             # the menu would be drawn straight over the error that made the
             # launch fail: keep it on screen until a key
             try:
-                sys.stdout.write("\n  " + me.c("2", "press enter to go back"))
+                sys.stdout.write("\n  " + me.c(me.DIM, "press enter to go back"))
                 sys.stdout.flush()
                 sys.stdin.readline()
             except (KeyboardInterrupt, OSError):
@@ -1767,7 +1809,7 @@ def apply_set(settings: dict, pairs: list[str]) -> None:
         key, _, raw = pair.partition("=")
         key = key.strip().lower().replace("-", "_").replace(" ", "_")
         if key not in settings:
-            raise SystemExit(me.c("31", f"stratamoe: no setting named {key!r}.")
+            raise SystemExit(me.c(me.RED, f"fissure: no setting named {key!r}.")
                              + "\n  the rows: " + ", ".join(sorted(settings)))
         current = settings[key]
         value = raw.strip()
@@ -1781,7 +1823,7 @@ def apply_set(settings: dict, pairs: list[str]) -> None:
             else:
                 settings[key] = value
         except ValueError:
-            raise SystemExit(me.c("31", f"stratamoe: {key}={value!r} is not a number.")) from None
+            raise SystemExit(me.c(me.RED, f"fissure: {key}={value!r} is not a number.")) from None
 
 
 def direct(models: list[dict], saved: dict, args) -> int:
@@ -1791,16 +1833,16 @@ def direct(models: list[dict], saved: dict, args) -> int:
         match = [m for m in models
                  if needle in m["name"].lower() or needle in m["title"].lower()]
         if not match:
-            raise SystemExit(me.c("31", f"stratamoe: no installed model matching {args.model!r}.")
-                             + "\n  stratamoe --list")
+            raise SystemExit(me.c(me.RED, f"fissure: no installed model matching {args.model!r}.")
+                             + "\n  fissure --list")
         model = match[0]
     elif models:
         model = models[0]
     if model is None and not args.attach:
-        raise SystemExit(me.c("31", "stratamoe: no model found.")
+        raise SystemExit(me.c(me.RED, "fissure: no model found.")
                          + "\n  install one with the engine's own installer"
                          + f"\n  or put a GGUF in {menu.short_path(str(models_dir()))}"
-                         + " (or $STRATAMOE_MODELS)")
+                         + " (or $FISSURE_MODELS)")
     settings = defaults(model or {}, saved)
     # an explicit flag wins over both the saved settings and the model's own
     for key, value in (("ctx", args.ctx), ("max", args.max), ("threads", args.threads),
@@ -1815,7 +1857,7 @@ def direct(models: list[dict], saved: dict, args) -> int:
     settings["max"] = max(0, min(ctx_cap(model or {}), int(settings["max"])))
     if args.dry_run:
         if model is None:
-            raise SystemExit("stratamoe: --dry-run needs an installed model")
+            raise SystemExit("fissure: --dry-run needs an installed model")
         print(json.dumps({"model": model["name"], "backend": backend_name(),
                           "settings": settings,
                           "config": str(derived_config(model, settings)),
@@ -1826,7 +1868,7 @@ def direct(models: list[dict], saved: dict, args) -> int:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
-        prog="stratamoe",
+        prog="fissure",
         description="a launcher and reply-ceiling menu in front of the strata engine",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
@@ -1856,7 +1898,7 @@ def main(argv: list[str]) -> int:
                     help="engine build: hip (AMD ROCm), cuda (NVIDIA), "
                          "sycl (Intel Arc) or metal (Apple); the package's own "
                          "by default")
-    ap.add_argument("--version", action="version", version=f"stratamoe {VERSION}")
+    ap.add_argument("--version", action="version", version=f"fissure {VERSION}")
     args = ap.parse_args(argv)
     set_backend(args.backend)
     if args.harnesses:
@@ -1867,7 +1909,7 @@ def main(argv: list[str]) -> int:
     where = models_dir()
     models = engine_models()
     if not TERMINAL.is_dir():
-        raise SystemExit(me.c("31", f"stratamoe: no engine install at {ROOT}.")
+        raise SystemExit(me.c(me.RED, f"fissure: no engine install at {ROOT}.")
                          + "\n  run the engine's own installer first"
                          + "\n  (setup.sh --backend hip|cuda|sycl in its tree)")
     if args.list:
@@ -1889,12 +1931,12 @@ def main(argv: list[str]) -> int:
     if (not flags_given and sys.stdin.isatty() and sys.stdout.isatty()
             and menu.HAS_RAW_TTY):
         if not models:
-            print("stratamoe: no model found yet. Install one with the engine's installer,"
+            print("fissure: no model found yet. Install one with the engine's installer,"
                   f" or put a GGUF in {menu.short_path(str(where))}", file=sys.stderr)
             return 1
         return UI(models, saved).run()
     if not flags_given and not menu.HAS_RAW_TTY:
-        print("  " + me.c("2", "no raw-mode terminal here, so no menu: using the first"
+        print("  " + me.c(me.DIM, "no raw-mode terminal here, so no menu: using the first"
                               " model. --list, --harnesses, --set, --session NAME"),
               file=sys.stderr)
     return direct(models, saved, args)

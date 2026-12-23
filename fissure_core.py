@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 """
-stratamoe -- big MoE on the edge.
+fissure -- big MoE on the edge.
 
-The terminal library behind the stratamoe menu: GGUF headers and their tensor
+The terminal library behind the fissure menu: GGUF headers and their tensor
 table, the model list, and the chat, file tools and kept transcripts that run
 against the strata engine over the OpenAI API. There is one engine, and this
 module never starts one -- an address is all it wants.
 
 This is not an inference engine. Every tensor is computed by the strata engine;
-stratamoe reads the GGUF tensor table for the menu, and its chat, tools and
+fissure reads the GGUF tensor table for the menu, and its chat, tools and
 history talk to an engine that is already running over the OpenAI API. It never
 starts one, and it has no second engine to fall back to.
 
-    ./stratamoe_ui.py run  --url http://127.0.0.1:8080            # chat
-    ./stratamoe_ui.py run  --url ... --ask "hello"               # one turn, then exit
-    ./stratamoe_ui.py run  --url ... --resume FILE               # carry on a kept chat
-    ./stratamoe_ui.py agent --url ... --dir ~/proj               # chat that can touch files
-    ./stratamoe_ui.py harnesses --port 8080                      # what can talk to it
+    ./fissure_ui.py run  --url http://127.0.0.1:8080            # chat
+    ./fissure_ui.py run  --url ... --ask "hello"               # one turn, then exit
+    ./fissure_ui.py run  --url ... --resume FILE               # carry on a kept chat
+    ./fissure_ui.py agent --url ... --dir ~/proj               # chat that can touch files
+    ./fissure_ui.py harnesses --port 8080                      # what can talk to it
 """
 
 from __future__ import annotations
@@ -39,6 +39,17 @@ from urllib import request as urlrequest
 from urllib.parse import urlsplit
 
 # ---------------------------------------------------------------- appearance
+
+# Fissure's palette (256-colour), the same one its terminal UI uses.
+ORANGE = "38;5;208"
+AMBER = "38;5;214"
+TEAL = "38;5;44"
+RED = "38;5;203"
+DIM = "38;5;244"
+WHITE = "38;5;255"
+BOLD_ORANGE = "1;" + ORANGE
+BOLD_WHITE = "1;" + WHITE
+
 
 class Paint:
     def __init__(self, on: bool) -> None:
@@ -64,20 +75,23 @@ def c(code: str, text: str) -> str:
     return P(code, text)
 
 
-BANNER_FONT = {
-    "E": ["█▀▀▀", "█▀▀▀", "▀▀▀▀"],
-    "A": ["█▀▀█", "█▄▄█", "▀  ▀"],
-    "S": ["█▀▀▀", "▀▀▀█", "▀▀▀▀"],
-    "Y": ["█  █", "▀▄▄▀", " ▀▀ "],
-    "M": ["█▀▄▀█", "█ ▀ █", "▀   ▀"],
-    "O": ["█▀▀█", "█  █", "▀▀▀▀"],
-    " ": ["   ", "   ", "   "],
-}
+# Fissure's wordmark: six rows of block letters with an orange-to-amber glow.
+FISSURE_ART = (
+    "███████╗██╗███████╗███████╗██╗   ██╗██████╗ ███████╗",
+    "██╔════╝██║██╔════╝██╔════╝██║   ██║██╔══██╗██╔════╝",
+    "█████╗  ██║███████╗███████╗██║   ██║██████╔╝█████╗  ",
+    "██╔══╝  ██║╚════██║╚════██║██║   ██║██╔══██╗██╔══╝  ",
+    "██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗",
+    "╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝",
+)
+FISSURE_ART_COLORS = (
+    "38;5;202", "38;5;208", "38;5;214", "38;5;220", "38;5;214", "38;5;208",
+)
 
 
-def banner(word: str = "STRATAMOE") -> str:
-    rows = [" ".join(BANNER_FONT[ch][r] for ch in word) for r in range(3)]
-    return "\n".join(rows)
+def banner() -> str:
+    """The FISSURE wordmark, six plain rows."""
+    return "\n".join(FISSURE_ART)
 
 
 def human(n: float) -> str:
@@ -111,12 +125,77 @@ def disp_len(s: str) -> int:
     return len(ANSI_RE.sub("", s))
 
 
+def vis_clip(text: str, width: int) -> str:
+    """Cut to a visible width without splitting an escape sequence.
+
+    A cut line ends in an ellipsis, the way Fissure truncates its own rows.
+    """
+    text = str(text)
+    if width <= 0:
+        return ""
+    if disp_len(text) <= width:
+        return text
+    out: list[str] = []
+    visible = 0
+    i = 0
+    styled = False
+    while i < len(text):
+        m = ANSI_RE.match(text, i)
+        if m:
+            out.append(m.group(0))
+            styled = True
+            i = m.end()
+            continue
+        if visible >= width - 1:
+            out.append("…")
+            if styled:
+                out.append("\033[0m")
+            return "".join(out)
+        out.append(text[i])
+        visible += 1
+        i += 1
+    return "".join(out)
+
+
+def vis_pad(text: str, width: int) -> str:
+    """Cut or pad to exactly `width` visible columns, keeping colour codes."""
+    clipped = vis_clip(str(text), width)
+    return clipped + " " * max(0, width - disp_len(clipped))
+
+
+def panel(title: str, body: list[str], width: int) -> list[str]:
+    """A rounded Fissure panel: dim frame, orange title, padded body."""
+    width = max(20, width)
+    inner = max(10, width - 4)
+    label = f" {vis_clip(str(title), max(1, inner - 4))} "
+    fill = max(0, width - 3 - disp_len(label))
+    out = [
+        c(DIM, "╭─") + c(ORANGE, label)
+        + c(DIM, "─" * fill + "╮")
+    ]
+    for line in body:
+        out.append(c(DIM, "│ ") + vis_pad(line, inner) + c(DIM, " │"))
+    out.append(c(DIM, "╰" + "─" * max(0, width - 2) + "╯"))
+    return out
+
+
+def frame_width(cols: int) -> int:
+    """The same frame width Fissure's TUI uses, capped at 92 columns."""
+    if cols >= 44:
+        return min(cols - 4, 92)
+    return max(20, cols - 2)
+
+
+def frame_indent(cols: int, width: int) -> int:
+    return max(0, (cols - width) // 2)
+
+
 # --------------------------------------------------------------- loading art
 #
 # A 20 GB model takes a minute or two to load, so the wait gets a scene rather
 # than one turning character: a field of twinkling stars with the elapsed time
 # underneath. The agent's own dead air (prefill, and a `run` tool) gets the
-# same scene through TaskArt below. $STRATAMOE_ANIM picks it -- `stars` (the
+# same scene through TaskArt below. $FISSURE_ANIM picks it -- `stars` (the
 # default), or `none` to stay quiet.
 
 STAR_SEEDS = "·   .    ✧     ·  *    .   ⋆  "
@@ -148,7 +227,7 @@ class LoadingArt:
     STYLES = ("stars", "none")
 
     def __init__(self, label: str) -> None:
-        style = (os.environ.get("STRATAMOE_ANIM") or "stars").strip().lower()
+        style = (os.environ.get("FISSURE_ANIM") or "stars").strip().lower()
         self.style = style if style in self.STYLES else "stars"
         self.label = label
         self.step = 0
@@ -168,9 +247,9 @@ class LoadingArt:
         cols, height = shutil.get_terminal_size((80, 24))
         width = max(20, min(cols - 2, 68))
         # a short window gets the status line alone rather than a scrolling scene
-        rows = ["  " + self.paint("2", line)
+        rows = ["  " + self.paint(DIM, line)
                 for line in star_field(width, self.step, 3)] if height >= 9 else []
-        rows.append("  " + self.paint("2", status))
+        rows.append("  " + self.paint(DIM, status))
         return rows
 
     def draw(self, status: str) -> None:
@@ -657,25 +736,25 @@ def tail(path: Path, n: int = 20) -> str:
         return ""
     out = []
     for ln in lines[-n:]:
-        out.append("    " + c("2", ln))
+        out.append("    " + c(DIM, ln))
     return "\n".join(out)
 
 
 # ----------------------------------------------------------------- history
 #
-# Every chat keeps its turns under $XDG_DATA_HOME/stratamoe/history, one JSON
+# Every chat keeps its turns under $XDG_DATA_HOME/fissure/history, one JSON
 # file per conversation, rewritten after each turn -- `/exit` is not the only
 # way a conversation ends, and the one you interrupted yesterday is exactly the
-# one you want to find again. stratamoe's left-arrow panel reads these files, and
+# one you want to find again. fissure's left-arrow panel reads these files, and
 # `--resume` feeds one back into a new chat.
 
 def history_dir() -> Path:
-    override = os.environ.get("STRATAMOE_HISTORY", "").strip()
+    override = os.environ.get("FISSURE_HISTORY", "").strip()
     if override:
         return Path(override).expanduser()
     base = os.environ.get("XDG_DATA_HOME", "").strip()
     root = Path(base).expanduser() if base else Path.home() / ".local" / "share"
-    return root / "stratamoe" / "history"
+    return root / "fissure" / "history"
 
 
 HISTORY_KEEP = 200          # files: the oldest go first
@@ -840,8 +919,8 @@ def fit_history(history: list[dict], ctx: int, share: int = 2) -> int:
 
 def remote_card(remote: Remote) -> str:
     """Two lines about the engine this chat is talking to."""
-    return ("  " + c("1", "engine") + "  " + remote.base
-            + c("2", f"   ·   model {remote.model}   ·   window {remote.ctx}"))
+    return ("  " + c(BOLD_ORANGE, "engine") + "  " + remote.base
+            + c(DIM, f"   ·   model {remote.model}   ·   window {remote.ctx}"))
 
 
 def chat(server: Server, remote: Remote, prompt: str | None, temp: float,
@@ -851,10 +930,10 @@ def chat(server: Server, remote: Remote, prompt: str | None, temp: float,
     print(remote_card(remote))
     print()
     if history:
-        print("  " + c("2", f"resumed {len(history)} turns from "
+        print("  " + c(DIM, f"resumed {len(history)} turns from "
                           f"{Path(resume).name}"))
         print()
-    print("  " + c("2", "type /help for commands, /exit to quit"))
+    print("  " + c(DIM, "type /help for commands, /exit to quit"))
     print()
 
     def turn(user: str) -> None:
@@ -863,7 +942,7 @@ def chat(server: Server, remote: Remote, prompt: str | None, temp: float,
         gone = fit_history(history, remote.ctx)
         if gone:
             # the kept transcript still has them: only the prompt forgets
-            print("  " + c("2", f"forgot {gone} old turns to fit the window"))
+            print("  " + c(DIM, f"forgot {gone} old turns to fit the window"))
         t0 = None
         chars = 0
         answer = []
@@ -874,7 +953,7 @@ def chat(server: Server, remote: Remote, prompt: str | None, temp: float,
                 if t0 is None:
                     # the scene stood in for the marker; the reply takes over
                     thinking.stop()
-                    sys.stdout.write(c("36", "  ◆ "))
+                    sys.stdout.write(c(ORANGE, "  ◆ "))
                     t0 = time.time()
                 sys.stdout.write(piece)
                 sys.stdout.flush()
@@ -882,10 +961,10 @@ def chat(server: Server, remote: Remote, prompt: str | None, temp: float,
                 answer.append(piece)
         except KeyboardInterrupt:
             thinking.stop()
-            print(c("33", "  [interrupted]"))
+            print(c(AMBER, "  [interrupted]"))
         except RuntimeError as exc:
             thinking.stop()
-            print("\n" + c("31", f"  server error: {exc}"))
+            print("\n" + c(RED, f"  server error: {exc}"))
             history.pop()
             return
         finally:
@@ -898,11 +977,11 @@ def chat(server: Server, remote: Remote, prompt: str | None, temp: float,
             if tm.get("prompt_per_second"):
                 line += (f" · prefill {tm.get('prompt_n', 0)} tok at "
                          f"{tm['prompt_per_second']:.2f} tok/s")
-            print("  " + c("2", line))
+            print("  " + c(DIM, line))
         elif t0 is not None and answer:
             dt = max(1e-6, time.time() - t0)
             toks = max(1, chars // 4)
-            print("  " + c("2", f"~{toks} tok · {toks / dt:.1f} tok/s · {dt:.1f}s"))
+            print("  " + c(DIM, f"~{toks} tok · {toks / dt:.1f} tok/s · {dt:.1f}s"))
         history.append({"role": "assistant", "content": "".join(answer)})
         track.add("assistant", "".join(answer))
         print()
@@ -913,7 +992,7 @@ def chat(server: Server, remote: Remote, prompt: str | None, temp: float,
 
     while True:
         try:
-            user = input(c("32", "  › "))
+            user = input(c(TEAL, "  › "))
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -930,14 +1009,14 @@ def chat(server: Server, remote: Remote, prompt: str | None, temp: float,
             continue
         if user == "/reset":
             history.clear()
-            print("  " + c("2", "conversation cleared"))
+            print("  " + c(DIM, "conversation cleared"))
             continue
         turn(user)
 
 
 # ------------------------------------------------------------------- tools
 #
-# `stratamoe agent` gives the model five tools and a room of its own. Every path
+# `fissure agent` gives the model five tools and a room of its own. Every path
 # goes through Sandbox, which refuses anything outside the directory the tool
 # was started in; writes and commands are confirmed first, because a 1.7-bit
 # quant at the wheel of a shell is not a thing to take on trust.
@@ -1031,7 +1110,7 @@ class Tools:
             return False
         if self.busy is not None:
             self.busy.stop()    # the scene must not draw over the question
-        sys.stdout.write("  " + c("33", f"{question} [y/N] "))
+        sys.stdout.write("  " + c(AMBER, f"{question} [y/N] "))
         sys.stdout.flush()
         try:
             return sys.stdin.readline().strip().lower() in ("y", "yes")
@@ -1135,12 +1214,12 @@ class Tools:
             raise ToolError(f"{raw} is a directory")
         data = body
         lines = data.count("\n") + (1 if data and not data.endswith("\n") else 0)
-        print("  " + c("36", f"✎ write {self.box.rel(p)}")
-              + c("2", f"  {lines} lines, {len(data)} bytes"))
+        print("  " + c(ORANGE, f"✎ write {self.box.rel(p)}")
+              + c(DIM, f"  {lines} lines, {len(data)} bytes"))
         for ln in data.splitlines()[:12]:
-            print("    " + c("2", ln[:200]))
+            print("    " + c(DIM, ln[:200]))
         if lines > 12:
-            print("    " + c("2", f"… +{lines - 12} more lines"))
+            print("    " + c(DIM, f"… +{lines - 12} more lines"))
         if not self.ask("write this file?"):
             return "refused by the user: the file was not written"
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -1151,7 +1230,7 @@ class Tools:
         cmd = a.get("cmd") or a.get("command") or ""
         if not cmd:
             raise ToolError("run needs cmd=")
-        print("  " + c("36", f"$ {cmd}") + c("2", f"   in {self.box.root}"))
+        print("  " + c(ORANGE, f"$ {cmd}") + c(DIM, f"   in {self.box.root}"))
         if not self.ask("run this command?"):
             return "refused by the user: the command was not run"
         try:
@@ -1170,7 +1249,7 @@ class Tools:
 # native function calling, and it works whatever chat template the GGUF ships.
 TOOL_OPEN = re.compile(r"<tool\s+([^>]*?)\s*/?>", re.S)
 TOOL_ATTR = re.compile(r"(\w+)\s*=\s*\"([^\"]*)\"")
-TOOL_PROMPT = """You are stratamoe: a coding assistant running on a local model.
+TOOL_PROMPT = """You are fissure: a coding assistant running on a local model.
 You may inspect and change files under {root} by calling one tool at a time.
 
 Reply with exactly one tool tag and nothing else:
@@ -1220,9 +1299,9 @@ AGENT_HELP = """  /help    this list
 def preview(text: str, n: int = 8) -> str:
     """A few dim lines of a tool result: enough to see it worked."""
     lines = text.splitlines() or [""]
-    out = "\n".join("    " + c("2", ln[:200]) for ln in lines[:n])
+    out = "\n".join("    " + c(DIM, ln[:200]) for ln in lines[:n])
     if len(lines) > n:
-        out += "\n" + "    " + c("2", f"… +{len(lines) - n} lines")
+        out += "\n" + "    " + c(DIM, f"… +{len(lines) - n} lines")
     return out
 
 
@@ -1235,12 +1314,12 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
     track = Transcript(remote.info, "files", root=str(tools.box.root), resume=resume)
     print(remote_card(remote))
     print()
-    print("  " + c("2", "tools: ls, read, grep, write, run")
-          + c("2", f"   ·   open in {tools.box.root}"))
+    print("  " + c(DIM, "tools: ls, read, grep, write, run")
+          + c(DIM, f"   ·   open in {tools.box.root}"))
     if resume:
-        print("  " + c("2", f"resumed {len(history) - 1} turns from "
+        print("  " + c(DIM, f"resumed {len(history) - 1} turns from "
                           f"{Path(resume).name}"))
-    print("  " + c("2", "type /help for commands, /exit to quit"))
+    print("  " + c(DIM, "type /help for commands, /exit to quit"))
     print()
 
     def turn(user: str) -> None:
@@ -1256,7 +1335,7 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
         for step in range(steps + 1):
             gone = fit_history(history, remote.ctx)
             if gone:
-                print("  " + c("2", f"forgot {gone} old turns to fit the window"))
+                print("  " + c(DIM, f"forgot {gone} old turns to fit the window"))
             buf = ""
             shown = 0
             marked = False
@@ -1267,7 +1346,7 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
                     if not marked:
                         # the scene stood in for the marker; the reply takes over
                         thinking.stop()
-                        sys.stdout.write(c("36", "  ◆ "))
+                        sys.stdout.write(c(ORANGE, "  ◆ "))
                         marked = True
                     buf += piece
                     # stop echoing at the tool tag: the call is reported in one
@@ -1280,14 +1359,14 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
                         shown = stop
             except KeyboardInterrupt:
                 thinking.stop()
-                print(c("33", "  [interrupted]"))
+                print(c(AMBER, "  [interrupted]"))
                 history.append({"role": "assistant", "content": buf})
                 said.append(parse_tool(buf)[1])
                 remember()
                 return
             except RuntimeError as exc:
                 thinking.stop()
-                print("\n" + c("31", f"  server error: {exc}"))
+                print("\n" + c(RED, f"  server error: {exc}"))
                 history.pop()
                 return
             finally:
@@ -1295,7 +1374,7 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
             print()
             tm = server.last_timings
             if tm.get("predicted_per_second"):
-                print("  " + c("2", f"{tm.get('predicted_n', 0)} tok · "
+                print("  " + c(DIM, f"{tm.get('predicted_n', 0)} tok · "
                                   f"{tm['predicted_per_second']:.2f} tok/s"))
             history.append({"role": "assistant", "content": buf})
             call, prose = parse_tool(buf)
@@ -1306,10 +1385,10 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
                 return
             if step >= steps:
                 remember()
-                print("  " + c("33", f"stopped after {steps} tool calls"))
+                print("  " + c(AMBER, f"stopped after {steps} tool calls"))
                 print()
                 return
-            print("  " + c("36", "⇢ " + tools.summary(call)))
+            print("  " + c(ORANGE, "⇢ " + tools.summary(call)))
             working = TaskArt("working")
             tools.busy = working       # ask() pauses it around a question
             working.start()
@@ -1331,7 +1410,7 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
 
     while True:
         try:
-            user = input(c("32", "  › "))
+            user = input(c(TEAL, "  › "))
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -1347,11 +1426,11 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
             print(remote_card(remote))
             continue
         if user == "/dir":
-            print("  " + c("2", str(tools.box.root)))
+            print("  " + c(DIM, str(tools.box.root)))
             continue
         if user == "/reset":
             history = history[:1]
-            print("  " + c("2", "conversation cleared"))
+            print("  " + c(DIM, "conversation cleared"))
             continue
         turn(user)
 
@@ -1363,7 +1442,7 @@ def agent_chat(server: Server, remote: Remote, prompt: str | None, temp: float,
 # config file we can keep next to the cache (no home directory needed); claude
 # and hermes read environment variables / their own yaml.
 
-ALIAS = "stratamoe"
+ALIAS = "fissure"
 
 # Every harness the launchers know about. `kind` says how a start hands over:
 #
@@ -1614,7 +1693,7 @@ HARNESSES: dict[str, dict] = {
                 "import { createOpenAICompatible } from \"@ai-sdk/openai-compatible\";\n"
                 "\n"
                 "export const moe = createOpenAICompatible({\n"
-                "  name: \"stratamoe\",\n"
+                "  name: \"fissure\",\n"
                 "  baseURL: \"{base}\",\n"
                 "  apiKey: \"{alias}\",\n"
                 "});\n"),
@@ -1628,7 +1707,7 @@ HARNESSES: dict[str, dict] = {
                 "import { generateText } from \"ai\";\n"
                 "\n"
                 "const moe = createOpenAICompatible({\n"
-                "  name: \"stratamoe\",\n"
+                "  name: \"fissure\",\n"
                 "  baseURL: \"{base}\",\n"
                 "  apiKey: \"{alias}\",\n"
                 "});\n"
@@ -1651,10 +1730,10 @@ HARNESSES: dict[str, dict] = {
                 "OpenAI-compatible model in its workspace settings",
     },
     # anything else that reads OPENAI_BASE_URL: the command is yours, from
-    # $STRATAMOE_HARNESS_CMD or --cmd ("aider --model stratamoe" and so on)
+    # $FISSURE_HARNESS_CMD or --cmd ("aider --model fissure" and so on)
     "custom": {"label": "custom command", "kind": "cli", "command": [],
                "endpoint": "openai",
-               "how": "$STRATAMOE_HARNESS_CMD or --cmd, endpoint in the environment"},
+               "how": "$FISSURE_HARNESS_CMD or --cmd, endpoint in the environment"},
 }
 
 
@@ -1680,7 +1759,7 @@ def harness_command(name: str, cmd: str | None = None) -> list[str]:
     spec = HARNESSES[name]
     if spec["command"]:
         return list(spec["command"])
-    text = (cmd or os.environ.get("STRATAMOE_HARNESS_CMD") or "").strip()
+    text = (cmd or os.environ.get("FISSURE_HARNESS_CMD") or "").strip()
     try:
         return shlex.split(text) if text else []
     except ValueError:
@@ -1696,16 +1775,16 @@ def harness_pointer(name: str, base: str, model: str, ctx: int) -> str:
     """
     spec = harness_spec(name)
     root = base.removesuffix("/v1")
-    out = ["", "  " + c("1", spec.get("label") or name)
-           + c("2", f"  {spec.get('kind', 'cli')}  ·  {spec.get('endpoint', 'openai')}"),
-           "  " + c("2", spec.get("how") or ""),
+    out = ["", "  " + c(BOLD_ORANGE, spec.get("label") or name)
+           + c(DIM, f"  {spec.get('kind', 'cli')}  ·  {spec.get('endpoint', 'openai')}"),
+           "  " + c(DIM, spec.get("how") or ""),
            "",
-           "  " + c("1", "endpoint") + "  " + base + c("2", f"   model {model}"),
-           "  " + c("1", "anthropic") + " " + root + c("2", "   /v1/messages")]
+           "  " + c(BOLD_ORANGE, "endpoint") + "  " + base + c(DIM, f"   model {model}"),
+           "  " + c(BOLD_ORANGE, "anthropic") + " " + root + c(DIM, "   /v1/messages")]
     code = spec.get("sdk")
     if code:
         language, body = code
-        out += ["", "  " + c("1", language)]
+        out += ["", "  " + c(BOLD_ORANGE, language)]
         for line in _sub(body, base, model, ctx).rstrip("\n").splitlines():
             out.append("    " + line)
     out.append("")
@@ -1717,7 +1796,7 @@ class HarnessNeedsConfig(Exception):
 
 
 def state_dir() -> Path:
-    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "stratamoe"
+    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "fissure"
 
 
 def endpoint_path() -> Path:
@@ -1786,7 +1865,7 @@ def running_endpoint(port: int) -> dict | None:
 #
 # Everything the chat and its tools need from a server is the OpenAI API:
 # /v1/models for the id, /v1/chat/completions for the turns, /health for the
-# window. stratamoe starts nothing itself, so `--url` points the same chat,
+# window. fissure starts nothing itself, so `--url` points the same chat,
 # tools and history at the strata engine that is already up.
 
 
@@ -1811,7 +1890,7 @@ class RemoteInfo:
 
 
 class Remote:
-    """A server stratamoe did not start, and the window it reports of itself."""
+    """A server fissure did not start, and the window it reports of itself."""
 
     def __init__(self, base: str, model: str, ctx: int) -> None:
         self.base = base
@@ -1843,10 +1922,10 @@ def attach(url: str) -> tuple[Server, Remote]:
         models = _get_json(base + "/v1/models").get("data") or []
     except (urlerror.URLError, OSError, ValueError, json.JSONDecodeError) as exc:
         raise SystemExit(
-            c("31", f"stratamoe: nothing answering at {base}.")
+            c(RED, f"fissure: nothing answering at {base}.")
             + f"\n  {exc}"
-            + "\n  start the engine first, then point stratamoe at it:"
-            + "\n  stratamoe run --url http://127.0.0.1:8080 --ask \"hello\""
+            + "\n  start the engine first, then point fissure at it:"
+            + "\n  fissure run --url http://127.0.0.1:8080 --ask \"hello\""
         ) from None
     model = clean_id(models[0].get("id")) if models else "local"
     ctx = 0
@@ -1872,7 +1951,7 @@ def attach(url: str) -> tuple[Server, Remote]:
 
 
 def _backup(path: Path) -> None:
-    copy = path.with_name(path.name + ".stratamoe.bak")
+    copy = path.with_name(path.name + ".fissure.bak")
     if path.exists() and not copy.exists():
         copy.write_bytes(path.read_bytes())
 
@@ -1904,9 +1983,9 @@ def _merge_toml_provider(path: Path, base: str) -> None:
     if marker in text:
         return
     block = (f"{marker}\n"
-             f'name = "stratamoe (strata engine)"\n'
+             f'name = "fissure (strata engine)"\n'
              f'base_url = "{base}"\n'
-             'env_key = "STRATAMOE_API_KEY"\n'
+             'env_key = "FISSURE_API_KEY"\n'
              'wire_api = "responses"\n')
     path.parent.mkdir(parents=True, exist_ok=True)
     _backup(path)
@@ -1935,7 +2014,7 @@ def prepare_harness(name: str, base: str, model: str, ctx: int
             "model": f"{ALIAS}/{model}",
             "provider": {ALIAS: {
                 "npm": "@ai-sdk/openai-compatible",
-                "name": "strata engine (stratamoe)",
+                "name": "strata engine (fissure)",
                 "options": {"baseURL": base, "apiKey": ALIAS},
                 "models": {model: {"name": f"{model} (local)",
                                    "limit": {"context": ctx, "output": 4096}}},
@@ -1946,7 +2025,7 @@ def prepare_harness(name: str, base: str, model: str, ctx: int
     elif name == "codex":
         home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
         _merge_toml_provider(home / "config.toml", base)
-        env["STRATAMOE_API_KEY"] = ALIAS
+        env["FISSURE_API_KEY"] = ALIAS
         args = ["-c", f"model_provider={ALIAS}", "-c", f"model={model}"]
         notes.append(f"provider {ALIAS} in {home / 'config.toml'}")
     elif name == "pi":
@@ -1986,7 +2065,7 @@ def prepare_harness(name: str, base: str, model: str, ctx: int
         # there so a wrapper script does not have to parse our arguments
         env.update(OPENAI_BASE_URL=base, OPENAI_API_BASE=base,
                    OPENAI_API_KEY=ALIAS, OPENAI_MODEL=model,
-                   STRATAMOE_BASE_URL=base, STRATAMOE_MODEL=model)
+                   FISSURE_BASE_URL=base, FISSURE_MODEL=model)
         notes.append("OPENAI_BASE_URL + OPENAI_API_KEY + OPENAI_MODEL in the env")
     elif name == "hermes":
         path = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")) / "config.yaml"
@@ -2026,10 +2105,10 @@ def cmd_harnesses(args) -> int:
     live = running_endpoint(args.port)
     base = live["base_url"] if live else f"http://127.0.0.1:{args.port}/v1"
     print()
-    print("  " + c("1", "endpoint") + "  " + base
-          + ("" if live else c("2", "   (nothing is listening on this port)")))
+    print("  " + c(BOLD_ORANGE, "endpoint") + "  " + base
+          + ("" if live else c(DIM, "   (nothing is listening on this port)")))
     if live:
-        print("  " + c("1", "model") + "     " + str(live.get("model")))
+        print("  " + c(BOLD_ORANGE, "model") + "     " + str(live.get("model")))
     print()
     kinds = (("cli", "a binary it starts for you"),
              ("manual", "set the endpoint in its own settings"),
@@ -2038,8 +2117,8 @@ def cmd_harnesses(args) -> int:
         names = [n for n, s in HARNESSES.items() if s.get("kind", "cli") == kind]
         if not names:
             continue
-        print("  " + c("1", kind) + c("2", f"  {blurb}"))
-        print("  " + c("2", f"{'name':<16}{'label':<30}{'speaks':<12}installed"))
+        print("  " + c(BOLD_ORANGE, kind) + c(DIM, f"  {blurb}"))
+        print("  " + c(DIM, f"{'name':<16}{'label':<30}{'speaks':<12}installed"))
         for name in names:
             spec = HARNESSES[name]
             command = harness_command(name)
@@ -2047,10 +2126,10 @@ def cmd_harnesses(args) -> int:
             installed = "yes" if found else ("-" if kind == "cli" else "n/a")
             print(f"  {name:<16}{spec.get('label', name)[:29]:<30}"
                   f"{spec['endpoint']:<12}{installed}")
-            print("      " + c("2", spec["how"]))
+            print("      " + c(DIM, spec["how"]))
         print()
-    print("  " + c("2", "start the engine with its own setup (setup.sh, START-HERE.bat),"))
-    print("  " + c("2", "then pick the harness in the stratamoe menu"))
+    print("  " + c(DIM, "start the engine with its own setup (setup.sh, START-HERE.bat),"))
+    print("  " + c(DIM, "then pick the harness in the fissure menu"))
     print()
     return 0
 
@@ -2068,7 +2147,7 @@ def cmd_agent(args) -> int:
     try:
         box = Sandbox(args.dir)
     except ToolError as exc:
-        print(c("31", f"stratamoe: {exc}"), file=sys.stderr)
+        print(c(RED, f"fissure: {exc}"), file=sys.stderr)
         return 2
     server, remote = attach(args.url)
     try:
@@ -2082,7 +2161,7 @@ def cmd_agent(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="stratamoe",
+        prog="fissure",
         description="terminal chat and file tools against the strata engine "
                     "that is already running",
         formatter_class=argparse.RawDescriptionHelpFormatter,

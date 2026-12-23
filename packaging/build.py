@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build stratamoe's packages: one per GPU vendor and backend.
+"""Build fissure's packages: one per GPU vendor and backend.
 
 Every package carries the same launcher and one `backend.json`, because that
-is the whole difference between them: `stratamoe-amd-rocm` and
-`stratamoe-amd-vulkan` are the same program pinned to different engines, so
+is the whole difference between them: `fissure-amd-rocm` and
+`fissure-amd-vulkan` are the same program pinned to different engines, so
 the menu, the models and the reply ceiling do not fork per vendor.
 
     python3 packaging/build.py              # every variant into dist/
@@ -29,7 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-SOURCES = ("stratamoe.py", "stratamoe_ui.py", "stratamoe_core.py")
+SOURCES = ("fissure.py", "fissure_ui.py", "fissure_core.py")
 # shipped inside every package: the folder a model goes in, and a note saying so
 MODELS_NOTE = REPO / "models" / "PUT-MODELS-HERE.txt"
 # the uninstaller: one POSIX script for the tarballs and the .deb, a .ps1 for
@@ -38,19 +38,19 @@ UNINSTALL = REPO / "uninstall.sh"
 TABLE = json.loads((HERE / "variants.json").read_text(encoding="utf-8"))
 
 SHIM = """#!/bin/sh
-# {package} -- stratamoe, pinned to {label}
+# {package} -- fissure, pinned to {label}
 #
 # Three standard-library files: the launcher, its menu and the chat behind it.
-# The backend this copy starts is in share/stratamoe/backend.json beside it; the
+# The backend this copy starts is in share/fissure/backend.json beside it; the
 # engine itself comes from the engine install ($STRATA_HOME, default ~/strata)
-# and is never bundled. `stratamoe --backend NAME` overrides the package for one
+# and is never bundled. `fissure --backend NAME` overrides the package for one
 # run.
 set -e
 self=$(readlink -f "$0")
-lib=${{self%%/bin/*}}/lib/stratamoe
-: "${{STRATAMOE_BACKEND_FILE:=$lib/../../share/stratamoe/backend.json}}"
-export STRATAMOE_BACKEND_FILE
-exec python3 "$lib/stratamoe.py" "$@"
+lib=${{self%%/bin/*}}/lib/fissure
+: "${{FISSURE_BACKEND_FILE:=$lib/../../share/fissure/backend.json}}"
+export FISSURE_BACKEND_FILE
+exec python3 "$lib/fissure.py" "$@"
 """
 
 # The engine half of both POSIX installers: fetch PolyStrata's engine when this
@@ -59,10 +59,10 @@ exec python3 "$lib/stratamoe.py" "$@"
 # package's backend.json inside the unpacked archive.
 ENGINE_INSTALL = """
 # ---------------------------------------------------------------- the engine
-# The backend this package pins, so setup builds the engine stratamoe will drive.
+# The backend this package pins, so setup builds the engine fissure will drive.
 backend=$(grep '"backend"' "$here/@BACKEND_JSON@" | head -n 1 | cut -d'"' -f4)
 
-# A finished install: the server stratamoe runs, the env the engine's setup
+# A finished install: the server fissure runs, the env the engine's setup
 # made for it, and the run config that setup writes once the engine is built and
 # a model is prepared. Its setup makes .venv first and compiles later, so a
 # checkout that stopped half-way has the first two and none of the configs; that
@@ -72,7 +72,7 @@ engine_ready() {
 		ls "$1"/terminal/strata-*.json >/dev/null 2>&1
 }
 
-# Where stratamoe looks, in its order: $STRATA_HOME (or the older
+# Where fissure looks, in its order: $STRATA_HOME (or the older
 # $POLYSTRATA_HOME), else the first of these home folders that holds an engine.
 engine_root=${STRATA_HOME:-${POLYSTRATA_HOME:-}}
 if [ -z "$engine_root" ]; then
@@ -87,7 +87,7 @@ fi
 
 if engine_ready "$engine_root"; then
 	echo "the strata engine is already installed: $engine_root"
-	echo "start it with: stratamoe"
+	echo "start it with: fissure"
 	exit 0
 fi
 
@@ -113,7 +113,7 @@ if [ "$backend" = hip ]; then
 	STRATA_EXPERIMENTAL_GFX1012=1
 	export STRATA_EXPERIMENTAL_GFX1012
 fi
-# setup installs the engine and a model, and leaves starting it to stratamoe.
+# setup installs the engine and a model, and leaves starting it to fissure.
 # Its own flags pass through, so a model that fits this machine can be named
 # here (`--family tiel`, `--model UD-IQ3_XXS`, ...).
 if [ -n "$backend" ]; then
@@ -123,13 +123,13 @@ else
 fi
 
 echo
-echo "the engine is at $engine_root -- start it with: stratamoe"
+echo "the engine is at $engine_root -- start it with: fissure"
 """
 
 INSTALL = """#!/bin/sh
-# Install stratamoe into a prefix, and the engine it drives with it.
+# Install fissure into a prefix, and the engine it drives with it.
 #
-# stratamoe runs one engine: PolyStrata's own build, compiled for one vendor's
+# fissure runs one engine: PolyStrata's own build, compiled for one vendor's
 # backend. With no engine install under $STRATA_HOME (default ~/strata) this
 # fetches PolyStrata there and runs the engine's own setup.sh with this
 # package's backend from backend.json; an engine already installed is left
@@ -140,7 +140,7 @@ INSTALL = """#!/bin/sh
 #     STRATA_HOME=/opt/strata ./install.sh  # engine somewhere else
 #     ./install.sh --family tiel            # ...and any setup.sh flag, like a
 #                                           # model that fits less RAM
-#     STRATAMOE_SKIP_ENGINE=1 ./install.sh  # stratamoe only
+#     FISSURE_SKIP_ENGINE=1 ./install.sh  # fissure only
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
@@ -150,14 +150,14 @@ engine_only=0
 
 if [ "$engine_only" = 0 ]; then
 	install -d "$prefix/bin" "$prefix/lib" "$prefix/share"
-	cp -a usr/lib/stratamoe "$prefix/lib/"
-	cp -a usr/share/stratamoe "$prefix/share/"
-	install -m 755 usr/bin/stratamoe "$prefix/bin/stratamoe"
-	install -m 755 uninstall.sh "$prefix/bin/stratamoe-uninstall"
-	echo "stratamoe installed: $prefix/bin/stratamoe"
-	echo "to remove it again: $prefix/bin/stratamoe-uninstall --purge"
+	cp -a usr/lib/fissure "$prefix/lib/"
+	cp -a usr/share/fissure "$prefix/share/"
+	install -m 755 usr/bin/fissure "$prefix/bin/fissure"
+	install -m 755 uninstall.sh "$prefix/bin/fissure-uninstall"
+	echo "fissure installed: $prefix/bin/fissure"
+	echo "to remove it again: $prefix/bin/fissure-uninstall --purge"
 
-	[ "${STRATAMOE_SKIP_ENGINE:-0}" = 1 ] && exit 0
+	[ "${FISSURE_SKIP_ENGINE:-0}" = 1 ] && exit 0
 
 	# sudo makes the prefix root's, but the engine lives in the user's home and
 	# has to stay theirs: hand that half to the user who ran it, with their HOME.
@@ -166,7 +166,7 @@ if [ "$engine_only" = 0 ]; then
 	fi
 fi
 """ + ENGINE_INSTALL.replace("@BACKEND_JSON@",
-                             "usr/share/stratamoe/backend.json")
+                             "usr/share/fissure/backend.json")
 
 
 def write(path: Path, text: str, mode: int = 0o644) -> None:
@@ -177,7 +177,7 @@ def write(path: Path, text: str, mode: int = 0o644) -> None:
 
 def backend_file(variant: dict) -> str:
     return json.dumps({
-        "package": f"stratamoe-{variant['slug']}",
+        "package": f"fissure-{variant['slug']}",
         "version": TABLE["version"],
         "vendor": variant["vendor"],
         "backend": variant["backend"],
@@ -194,7 +194,7 @@ def engine_doc(variant: dict, deb: bool) -> str:
         "With no engine install, `install.sh` fetches PolyStrata into `$STRATA_HOME`\n"
         "(default `~/strata`) and runs the engine's own setup for this package's\n"
         f"backend (`--backend {variant['backend']}`). That compiles the engine for the\n"
-        "card and installs a model; `stratamoe` starts it.\n\n"
+        "card and installs a model; `fissure` starts it.\n\n"
     )
     if deb:
         text += (
@@ -216,25 +216,25 @@ def doc(variant: dict, engine: str = "linux") -> str:
     elif engine == "mac":
         getting = engine_doc(variant, deb=False)
     return (
-        f"# stratamoe-{variant['slug']}\n\n"
+        f"# fissure-{variant['slug']}\n\n"
         f"{variant['label']}\n\n"
         f"{variant['blurb']}\n\n"
         f"This package pins the launcher to `{variant['backend']}` "
         f"and runs the strata engine on this vendor's hardware; "
-        f"`stratamoe --backend auto` or "
-        f"`STRATAMOE_BACKEND=<name>` changes it for one run.\n\n"
+        f"`fissure --backend auto` or "
+        f"`FISSURE_BACKEND=<name>` changes it for one run.\n\n"
         f"## What it needs\n\n{needs}\n\n{getting}"
-        f"The full manual is the project README; `stratamoe doctor` in the menu\n"
-        f"(or `stratamoe --list`) says what this machine actually has.\n\n"
+        f"The full manual is the project README; `fissure doctor` in the menu\n"
+        f"(or `fissure --list`) says what this machine actually has.\n\n"
         f"## Where the models go\n\n"
-        f"`stratamoe` lists every `.gguf` in its `models/` folder -- beside\n"
-        f"`stratamoe.py` for an unpacked copy, and under\n"
-        f"`~/.local/share/stratamoe/models` when the package was installed by\n"
+        f"`fissure` lists every `.gguf` in its `models/` folder -- beside\n"
+        f"`fissure.py` for an unpacked copy, and under\n"
+        f"`~/.local/share/fissure/models` when the package was installed by\n"
         f"`dpkg` and the install tree belongs to root. That folder is made on the\n"
         f"first run with the same `PUT-MODELS-HERE.txt` in it, `~/models` is read\n"
-        f"as well, and `$STRATAMOE_MODELS` points at a folder somewhere else.\n\n"
+        f"as well, and `$FISSURE_MODELS` points at a folder somewhere else.\n\n"
         f"## Removing it\n\n"
-        f"`stratamoe-uninstall` removes this install. Your `.gguf` files are moved\n"
+        f"`fissure-uninstall` removes this install. Your `.gguf` files are moved\n"
         f"to `~/models` rather than deleted; add `--models` to delete them and\n"
         f"`--purge` to take the settings, logs and chat history with it.\n"
     )
@@ -242,7 +242,7 @@ def doc(variant: dict, engine: str = "linux") -> str:
 
 def stage(variant: dict, root: Path) -> None:
     """The `usr/` tree both package formats ship."""
-    lib = root / "usr/lib/stratamoe"
+    lib = root / "usr/lib/fissure"
     for name in SOURCES:
         target = lib / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -250,20 +250,20 @@ def stage(variant: dict, root: Path) -> None:
         target.chmod(0o755)
     write(lib / "models" / MODELS_NOTE.name,
           MODELS_NOTE.read_text(encoding="utf-8"))
-    write(root / "usr/bin/stratamoe",
-          SHIM.format(package=f"stratamoe-{variant['slug']}", label=variant["label"]),
+    write(root / "usr/bin/fissure",
+          SHIM.format(package=f"fissure-{variant['slug']}", label=variant["label"]),
           0o755)
-    write(root / "usr/bin/stratamoe-uninstall",
+    write(root / "usr/bin/fissure-uninstall",
           UNINSTALL.read_text(encoding="utf-8"), 0o755)
-    write(root / "usr/share/stratamoe/backend.json", backend_file(variant))
-    write(root / "usr/share/doc/stratamoe/README.md",
+    write(root / "usr/share/fissure/backend.json", backend_file(variant))
+    write(root / "usr/share/doc/fissure/README.md",
           (REPO / "README.md").read_text(encoding="utf-8"))
-    write(root / "usr/share/doc/stratamoe/BACKEND.md", doc(variant))
+    write(root / "usr/share/doc/fissure/BACKEND.md", doc(variant))
 
 
 def control(variant: dict, installed_kb: int) -> str:
     lines = [
-        f"Package: stratamoe-{variant['slug']}",
+        f"Package: fissure-{variant['slug']}",
         f"Version: {TABLE['version']}",
         "Section: utils",
         "Priority: optional",
@@ -275,13 +275,13 @@ def control(variant: dict, installed_kb: int) -> str:
     if TABLE.get("homepage"):
         lines.append(f"Homepage: {TABLE['homepage']}")
     lines += [
-        f"Description: stratamoe, a launcher for local MoE models ({variant['label']})",
+        f"Description: fissure, a launcher for local MoE models ({variant['label']})",
         " A menu in front of the strata engine: every installed model, its",
         f" settings, and the reply ceiling pi caps at 16k. This package is the",
                 f" {variant['backend']} build of the strata engine.", 
         " .",
         " It needs an engine install built for the same backend;",
-        " `stratamoe doctor` says what is missing.",
+        " `fissure doctor` says what is missing.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -292,15 +292,15 @@ def build_deb(variant: dict, root: Path, dist: Path) -> Path | None:
         return None
     size_kb = sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) // 1024
     write(root / "DEBIAN/control", control(variant, size_kb))
-    out = dist / f"stratamoe-{variant['slug']}_{TABLE['version']}_all.deb"
+    out = dist / f"fissure-{variant['slug']}_{TABLE['version']}_all.deb"
     subprocess.run([dpkg, "--root-owner-group", "--build", str(root), str(out)],
                    check=True, stdout=subprocess.DEVNULL)
     return out
 
 
 def build_tarball(variant: dict, root: Path, dist: Path) -> Path:
-    out = dist / f"stratamoe-{variant['slug']}-{TABLE['version']}.tar.gz"
-    top = f"stratamoe-{variant['slug']}-{TABLE['version']}"
+    out = dist / f"fissure-{variant['slug']}-{TABLE['version']}.tar.gz"
+    top = f"fissure-{variant['slug']}-{TABLE['version']}"
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp) / top
         shutil.copytree(root / "usr", tree / "usr")
@@ -315,24 +315,24 @@ def build_tarball(variant: dict, root: Path, dist: Path) -> Path:
 
 
 WIN_SHIM = """@echo off
-rem {package} -- stratamoe, pinned to {label}
+rem {package} -- fissure, pinned to {label}
 rem
 rem Python 3.9+ and nothing else: the launcher, the menu and the chat are three
 rem standard-library files. The backend this copy starts is in
-rem share\\stratamoe\\backend.json beside it; `stratamoe --backend NAME`
+rem share\\fissure\\backend.json beside it; `fissure --backend NAME`
 rem overrides that for one run.
 setlocal
-set "STRATAMOE_BACKEND_FILE=%~dp0share\\stratamoe\\backend.json"
+set "FISSURE_BACKEND_FILE=%~dp0share\\fissure\\backend.json"
 where python >nul 2>nul
 if errorlevel 1 (
-  py -3 "%~dp0lib\\stratamoe\\stratamoe.py" %*
+  py -3 "%~dp0lib\\fissure\\fissure.py" %*
 ) else (
-  python "%~dp0lib\\stratamoe\\stratamoe.py" %*
+  python "%~dp0lib\\fissure\\fissure.py" %*
 )
 """
 
 INSTALL_PS1 = """# install {package} for this user: copy the tree, put it on PATH
-param([string]$Prefix = "$env:LOCALAPPDATA\\stratamoe")
+param([string]$Prefix = "$env:LOCALAPPDATA\\fissure")
 $ErrorActionPreference = "Stop"
 $src = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dest = Join-Path $Prefix "{package}"
@@ -343,7 +343,7 @@ if (($current -split ";") -notcontains $dest) {{
     [Environment]::SetEnvironmentVariable("Path", ($current.TrimEnd(";") + ";" + $dest), "User")
     Write-Host "added $dest to your PATH: open a new terminal"
 }}
-Write-Host "installed: $dest\\stratamoe.cmd"
+Write-Host "installed: $dest\\fissure.cmd"
 """
 
 # the Windows uninstaller is a file like uninstall.sh, so PowerShell can be
@@ -353,11 +353,11 @@ UNINSTALL_PS1 = (REPO / "uninstall.ps1").read_text(encoding="utf-8")
 
 WIN_COMMON = (
     "## Windows\n\n"
-    "Unzip anywhere and run `stratamoe.cmd`, or run\n"
+    "Unzip anywhere and run `fissure.cmd`, or run\n"
     "`powershell -ExecutionPolicy Bypass -File install.ps1` to put it on your\n"
     "PATH. It needs Python 3.9 or newer: `python` on PATH, or the `py` launcher.\n\n"
     "There is no raw-mode menu on Windows (no `termios`), so the flags are the\n"
-    "whole tool there: `stratamoe --list`, `--harnesses`, `--dry-run`,\n"
+    "whole tool there: `fissure --list`, `--harnesses`, `--dry-run`,\n"
     "`--session serve --model NAME`, `--set KEY=VALUE`.\n\n"
     "To undo `install.ps1`, run `powershell -ExecutionPolicy Bypass -File\n"
     "uninstall.ps1`: it takes the folder off `PATH` and removes the tree,\n"
@@ -370,7 +370,7 @@ WIN_COMMON = (
     "with its own `.venv`, takes the ready-made CUDA build or compiles one, and\n"
     "writes the model's config. On an AMD card setup compiles the HIP build from\n"
     "TheRock's wheels instead. Set `STRATA_HOME` when the engine is not at\n"
-    "`~/strata` or `~/PolyStrata`; `stratamoe doctor` says which path it used and\n"
+    "`~/strata` or `~/PolyStrata`; `fissure doctor` says which path it used and\n"
     "what is missing.\n"
 )
 
@@ -381,14 +381,14 @@ def win_doc(variant: dict) -> str:
 
 def build_zip(variant: dict, root: Path, dist: Path) -> Path:
     """The Windows build: the same three files, a .cmd shim and an installer."""
-    package = f"stratamoe-{variant['slug']}"
+    package = f"fissure-{variant['slug']}"
     top = f"{package}-{TABLE['version']}-win64"
     out = dist / f"{top}.zip"
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp) / top
-        shutil.copytree(root / "usr/lib/stratamoe", tree / "lib/stratamoe")
-        shutil.copytree(root / "usr/share/stratamoe", tree / "share/stratamoe")
-        write(tree / "stratamoe.cmd",
+        shutil.copytree(root / "usr/lib/fissure", tree / "lib/fissure")
+        shutil.copytree(root / "usr/share/fissure", tree / "share/fissure")
+        write(tree / "fissure.cmd",
               WIN_SHIM.format(package=package, label=variant["label"]), 0o755)
         write(tree / "install.ps1", INSTALL_PS1.format(package=package))
         write(tree / "uninstall.ps1",
@@ -409,7 +409,7 @@ MAC_INSTALL = """#!/bin/sh
 #     ./install.sh                         # /usr/local
 #     PREFIX=$HOME/.local ./install.sh
 #     ./install.sh --family tiel           # ...and any setup.sh flag
-#     STRATAMOE_SKIP_ENGINE=1 ./install.sh
+#     FISSURE_SKIP_ENGINE=1 ./install.sh
 set -e
 prefix=${PREFIX:-/usr/local}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -417,24 +417,24 @@ engine_only=0
 [ "${1:-}" = "--engine-only" ] && { engine_only=1; shift; }
 
 if [ "$engine_only" = 0 ]; then
-	install -d "$prefix/bin" "$prefix/lib/stratamoe" "$prefix/share/stratamoe"
-	cp -a "$here/lib/stratamoe/." "$prefix/lib/stratamoe/"
-	cp -a "$here/share/stratamoe/." "$prefix/share/stratamoe/"
+	install -d "$prefix/bin" "$prefix/lib/fissure" "$prefix/share/fissure"
+	cp -a "$here/lib/fissure/." "$prefix/lib/fissure/"
+	cp -a "$here/share/fissure/." "$prefix/share/fissure/"
 	# the shim works the backend file out from its own location, so it needs no
 	# readlink -f (BSD readlink does not have one)
-	cat > "$prefix/bin/stratamoe" <<'SHIM'
+	cat > "$prefix/bin/fissure" <<'SHIM'
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
-: "${STRATAMOE_BACKEND_FILE:=$here/../share/stratamoe/backend.json}"
-export STRATAMOE_BACKEND_FILE
-exec python3 "$here/../lib/stratamoe/stratamoe.py" "$@"
+: "${FISSURE_BACKEND_FILE:=$here/../share/fissure/backend.json}"
+export FISSURE_BACKEND_FILE
+exec python3 "$here/../lib/fissure/fissure.py" "$@"
 SHIM
-	chmod 755 "$prefix/bin/stratamoe"
-	install -m 755 "$here/uninstall.sh" "$prefix/bin/stratamoe-uninstall"
-	echo "stratamoe installed: $prefix/bin/stratamoe"
-	echo "to remove it again: $prefix/bin/stratamoe-uninstall --purge"
+	chmod 755 "$prefix/bin/fissure"
+	install -m 755 "$here/uninstall.sh" "$prefix/bin/fissure-uninstall"
+	echo "fissure installed: $prefix/bin/fissure"
+	echo "to remove it again: $prefix/bin/fissure-uninstall --purge"
 
-	[ "${STRATAMOE_SKIP_ENGINE:-0}" = 1 ] && exit 0
+	[ "${FISSURE_SKIP_ENGINE:-0}" = 1 ] && exit 0
 
 	# sudo makes the prefix root's, but the engine lives in the user's home and
 	# has to stay theirs: hand that half to the user who ran it, with their HOME.
@@ -442,7 +442,7 @@ SHIM
 		exec sudo -u "$SUDO_USER" -H env "STRATA_HOME=${STRATA_HOME:-}" sh "$here/install.sh" --engine-only "$@"
 	fi
 fi
-""" + ENGINE_INSTALL.replace("@BACKEND_JSON@", "share/stratamoe/backend.json")
+""" + ENGINE_INSTALL.replace("@BACKEND_JSON@", "share/fissure/backend.json")
 
 MAC_COMMON = (
     "## macOS\n\n"
@@ -461,13 +461,13 @@ def mac_doc(variant: dict) -> str:
 
 def build_macos(variant: dict, root: Path, dist: Path) -> Path:
     """The macOS archive: one universal tree, the shell installer beside it."""
-    package = f"stratamoe-{variant['slug']}"
-    top = f"stratamoe-{TABLE['version']}-macos"
+    package = f"fissure-{variant['slug']}"
+    top = f"fissure-{TABLE['version']}-macos"
     out = dist / f"{top}.tar.gz"
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp) / top
-        shutil.copytree(root / "usr/lib/stratamoe", tree / "lib/stratamoe")
-        shutil.copytree(root / "usr/share/stratamoe", tree / "share/stratamoe")
+        shutil.copytree(root / "usr/lib/fissure", tree / "lib/fissure")
+        shutil.copytree(root / "usr/share/fissure", tree / "share/fissure")
         write(tree / "install.sh", MAC_INSTALL.replace("@PACKAGE@", package), 0o755)
         write(tree / "uninstall.sh", UNINSTALL.read_text(encoding="utf-8"), 0o755)
         write(tree / "README.md", (REPO / "README.md").read_text(encoding="utf-8"))
@@ -488,7 +488,7 @@ def checksums(paths: list[Path], dist: Path) -> Path:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="build the stratamoe packages")
+    ap = argparse.ArgumentParser(description="build the fissure packages")
     ap.add_argument("only", nargs="*", help="variant slugs (default: all)")
     ap.add_argument("--dist", default=str(REPO / "dist"))
     ap.add_argument("--list", action="store_true", help="print the variants, then exit")
@@ -505,7 +505,7 @@ def main(argv: list[str]) -> int:
                              ("macos", [macos] if macos else [])):
             print(f"{title}:")
             for v in group:
-                print(f"  stratamoe-{v['slug']:<16} {v['backend']:<7} {v['label']}")
+                print(f"  fissure-{v['slug']:<16} {v['backend']:<7} {v['label']}")
         return 0
     known = {v["slug"] for v in linux + windows} | ({macos["slug"]} if macos else set())
     if args.only and not set(args.only) <= known:
@@ -535,20 +535,20 @@ def main(argv: list[str]) -> int:
                 built.append(deb)
             built.append(build_tarball(variant, root, dist))
         formats = ["tar.gz"] + (["deb"] if deb else [])
-        print(f"  stratamoe-{variant['slug']:<16} {variant['label']:<28}"
+        print(f"  fissure-{variant['slug']:<16} {variant['label']:<28}"
               f"({', '.join(formats)})")
     for variant in ([] if args.no_zip else windows):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
             stage(variant, root)
             built.append(build_zip(variant, root, dist))
-        print(f"  stratamoe-{variant['slug']:<16} {variant['label']:<28}(win64 zip)")
+        print(f"  fissure-{variant['slug']:<16} {variant['label']:<28}(win64 zip)")
     for variant in ([] if args.no_mac else macs):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
             stage(variant, root)
             built.append(build_macos(variant, root, dist))
-        print(f"  stratamoe-{variant['slug']:<16} {variant['label']:<28}(macos)")
+        print(f"  fissure-{variant['slug']:<16} {variant['label']:<28}(macos)")
     checksums(built, dist)
     print(f"\n{len(built)} files in {dist}  ·  SHA256SUMS written")
     if not shutil.which("dpkg-deb"):

@@ -13,7 +13,7 @@
 # going with it. Nothing else is touched: the engine install (STRATA_HOME,
 # default ~\strata) is a separate product with its own uninstaller.
 param(
-    [string]$Prefix = "$env:LOCALAPPDATA\stratamoe",
+    [string]$Prefix = "$env:LOCALAPPDATA\fissure",
     [switch]$Models,
     [switch]$Purge,
     [switch]$DryRun
@@ -22,14 +22,14 @@ $ErrorActionPreference = "Stop"
 
 $dest = Join-Path $Prefix "@PACKAGE@"
 $rescue = Join-Path $HOME "models"
-$state = Join-Path $HOME ".local\share\stratamoe"
+$state = Join-Path $HOME ".local\share\fissure"
 $userModels = Join-Path $state "models"
 $piConfig = Join-Path $HOME ".pi\agent\models.json"
 $script:left = 0
 
 function Say([string]$text) { Write-Host $text }
 function Dry([string]$text) { Write-Host "would: $text" }
-function Note([string]$text) { Write-Host "stratamoe-uninstall: $text" }
+function Note([string]$text) { Write-Host "fissure-uninstall: $text" }
 
 function Move-Models([string]$folder) {
     if (-not (Test-Path -LiteralPath $folder)) { return }
@@ -82,7 +82,7 @@ function Remove-Pi {
     }
     if (-not $data.providers) { return }
     if (-not ($data.providers.PSObject.Properties.Name -contains "strata")) { return }
-    $backup = "$piConfig.stratamoe-uninstall.bak"
+    $backup = "$piConfig.fissure-uninstall.bak"
     if (-not (Test-Path -LiteralPath $backup)) {
         Copy-Item -LiteralPath $piConfig -Destination $backup
     }
@@ -99,7 +99,7 @@ function Remove-State {
                      (Join-Path $HOME ".local\share\easymoe"),
                      (Join-Path $HOME ".config\easymoe"),
                      (Join-Path $HOME ".cache\easymoe"),
-                     (Join-Path $HOME ".cache\stratamoe"))) {
+                     (Join-Path $HOME ".cache\fissure"))) {
         if (-not (Test-Path -LiteralPath $d)) { continue }
         if ($DryRun) { Dry "rd /s /q $d"; continue }
         Say "removing $d"
@@ -121,7 +121,7 @@ if (-not (Test-Path -LiteralPath $dest)) {
 
 Say "this removes @PACKAGE@ from $dest"
 Stop-Launchers
-Move-Models (Join-Path $dest "lib\stratamoe\models")
+Move-Models (Join-Path $dest "lib\fissure\models")
 
 if ($DryRun) {
     Dry "rd /s /q $dest"
@@ -132,7 +132,7 @@ if ($DryRun) {
         Say "removed $dest"
     } catch {
         Note "$dest could not be removed: $($_.Exception.Message)"
-        Note "close stratamoe (and any python running it), then run this again"
+        Note "close fissure (and any python running it), then run this again"
         $script:left = 1
     }
 }
@@ -160,5 +160,5 @@ if ($DryRun) {
 if ($script:left -ne 0) {
     exit 1
 }
-Say "stratamoe is gone from $dest"
+Say "fissure is gone from $dest"
 exit 0
