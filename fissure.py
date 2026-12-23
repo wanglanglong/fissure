@@ -482,6 +482,92 @@ def _tokenizer_for(gguf: Path, fallback: str) -> tuple[str, str]:
     return "", "no tokenizer found: answers will be garbled"
 
 
+def _gguf_arch(path: Path) -> str:
+    """A GGUF's general.architecture, from its header; '' when it cannot be read."""
+    try:
+        meta = me.GGUF(path).meta
+    except (OSError, ValueError, me.GGUFError):
+        return ""
+    value = meta.get("general.architecture")
+    return str(value) if value else ""
+
+
+def _engine_fallback() -> dict:
+    """Engine fields for a config built here when setup has no config to copy.
+
+    A folder GGUF on an engine install with no installed model still has the
+    engine binary setup built: Metal keeps it in engine/build-metal, the PC
+    builds in terminal/engine-poly, terminal/engine and terminal/engine-cuda12.
+    The field names are the ones setup writes in its own run configs.
+    """
+    win = os.name == "nt"
+    backend = backend_name()
+    if sys.platform == "darwin" or backend == "metal":
+        folder = ROOT / "engine" / "build-metal"
+        candidates = [folder / "strata-poly", folder / "strata"]
+        cwd = ROOT / "engine"
+        backend = "metal"
+    else:
+        strata = "strata.exe" if win else "strata"
+        candidates = [
+            ROOT / "terminal" / "engine-poly" / ("strata-poly.exe" if win else "strata-poly"),
+            ROOT / "terminal" / "engine" / strata,
+            ROOT / "terminal" / "engine-cuda12" / strata,
+            ROOT / "terminal" / "engine-sycl" / "strata-sycl.sh",
+        ]
+        cwd = ROOT / "terminal"
+    exe = next((p for p in candidates if p.is_file()), candidates[0])
+    lib_dirs: list[str] = []
+    meta: dict = {}
+    try:
+        loaded = json.loads((exe.parent / "BUILD.json").read_text(encoding="utf-8-sig"))
+        meta = loaded if isinstance(loaded, dict) else {}
+    except (OSError, ValueError):
+        pass
+    for entry in [*(meta.get("lib_dirs") or []), *(meta.get("cuda_dirs") or [])]:
+        p = Path(str(entry))
+        if not p.is_absolute():
+            p = exe.parent / p
+        try:
+            if p.exists() and str(p.resolve()) not in lib_dirs:
+                lib_dirs.append(str(p.resolve()))
+        except OSError:
+            pass
+    if backend == "auto" and str(meta.get("backend") or "").lower() in BACKENDS:
+        backend = str(meta["backend"]).lower()
+    cfg = {"exe": str(exe), "cwd": str(cwd), "lib_dirs": lib_dirs}
+    if backend in BACKENDS and backend != "auto":
+        cfg["backend"] = backend
+    return cfg
+
+
+def _engine_base(installed: list[dict]) -> dict:
+    """The config to copy engine fields from.
+
+    An installed model's own config is best. When there is none, any run
+    config setup wrote still names this machine's engine (even if its model
+    file is gone). With no config at all, find the engine binary setup built.
+    """
+    if installed:
+        return installed[0]["config"]
+    for path in sorted(TERMINAL.glob("strata-*.json")):
+        if path.name.endswith(".bak"):
+            continue
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("args"), list):
+            continue
+        exe = str(cfg.get("exe") or "")
+        if not exe:
+            continue
+        if not exe.startswith("component:") and not Path(exe).is_file():
+            continue
+        return cfg
+    return _engine_fallback()
+
+
 def _folder_models(installed: list[dict]) -> list[dict]:
     """GGUFs under `model_dirs()`, each with a config built here.
 
@@ -491,7 +577,7 @@ def _folder_models(installed: list[dict]) -> list[dict]:
     expert profile is deliberately not: it is a list of which experts that one
     quant used, and a different file has to build its own.
     """
-    base = installed[0]["config"] if installed else {}
+    base = _engine_base(installed)
     base_args = [str(a) for a in (base.get("args") or [])]
     tokenizer_fallback = str(base.get("tokenizer") or "")
     threads = _flag_int(base_args, "--threads", max(1, (os.cpu_count() or 4) * 7 // 10))
@@ -519,9 +605,11 @@ def _folder_models(installed: list[dict]) -> list[dict]:
                     pass
             stem = SPLIT.sub("", path.name) if split else path.stem
             ident = re.sub(r"[^a-z0-9._-]+", "-", stem.lower()).strip("-") or "model"
-            # no installed model means no engine tokenizer to lend
-            tokenizer, note = (("", "") if not base
-                               else _tokenizer_for(path, tokenizer_fallback))
+            # no tokenizer to lend: ensure_tokenizer() builds one from this file
+            tokenizer, note = _tokenizer_for(path, tokenizer_fallback)
+            if not tokenizer:
+                note = ""
+            arch = str(base.get("arch") or "") or _gguf_arch(path)
             engine_args_list = ["--model", str(path), "--max-context", str(ctx),
                                 "--threads", str(threads)]
             if kv:
@@ -529,19 +617,19 @@ def _folder_models(installed: list[dict]) -> list[dict]:
             if "--kv-whole" in base_args:
                 engine_args_list.append("--kv-whole")
             cfg = {key: base[key] for key in ("exe", "cwd", "lib_dirs", "backend")
-                   if base.get(key)}
+                   if key in base and base[key] not in (None, "")}
             cfg.update({
                 "args": engine_args_list,
                 "tokenizer": tokenizer,
                 "model_name": ident,
                 "display_name": stem,
-                "arch": str(base.get("arch") or ""),
+                "arch": arch,
                 "port": 8080,
             })
             found.append({
                 "name": ident,
                 "title": stem,
-                "arch": str(base.get("arch") or ""),
+                "arch": arch,
                 "config": cfg,
                 "config_path": None,
                 "slug": f"strata-{ident}.json",
