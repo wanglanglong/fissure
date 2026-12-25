@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.5 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.6 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.5_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.6_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.5-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.6-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.
@@ -250,7 +250,15 @@ the Terminal installs (`"exe": "component:strata-engine"`) runs on the host
 and needs none of that mapping. A GGUF in `models/` is also named through
 `--native`; on the Docker path it must sit under the mount folder (the
 PolyStrata checkout, or `$STRATA_SYCL_ROOT`), because the container cannot see
-a file outside it -- `fissure` skips such a file with a note. Building the
+a file outside it -- `fissure` skips such a file with a note. The Intel engine has its own flag names and stops on any flag it does not know
+(`unknown argument: --threads`). So `fissure` writes its engine rows as that
+engine's flags: `--pool-workers` (threads), `--spec` (window), `--suffix-draft`
+(lookup), `--adapt-swaps` (expert swaps), `--prefill` (prompt batch) and
+`--kv-grow` (kv whole off), and offers its KV formats (`int8`, `q4_0`, `k8v4`,
+`fp16`). Everything else in the config (`--mtp`, `--stream-experts`,
+`--expert-profile`, `--kv-resident`, `--ple-io`, `--spec-min-p`) stays as
+setup wrote it; its screen does not offer the CUDA/HIP-only rows (`ram
+experts`, `gpu experts`). Building the
 engine is still PolyStrata's job (`docs/INTEL_ARC.md`); on Linux the
 `fissure-intel-sycl` package's `install.sh` builds the `strata-sycl-dev` image
 and the engine with Docker first when they are missing, then runs

@@ -97,7 +97,7 @@ ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -187,6 +187,13 @@ VRAM_CHOICES = [0, 256, 512, 1024]
 RAM_CHOICES = [0, -1, 1024, 2048, 4096]
 PROMPT_BATCH_CHOICES = [256, 512, 1024, 2048]
 PROMPT_CACHE_CHOICES = [0, 2, 4, 6, 8]
+# The Intel (SYCL) engine takes its own values and flag names. Its KV formats
+# are int8 and k8v4 (q8_0 is not one), its draft window stops at 8 tokens, and
+# it reads prompts in --prefill chunks, not the CUDA engine's --prompt-batch.
+SYCL_KV_CHOICES = ["int8", "q4_0", "k8v4", "fp16"]
+SYCL_WINDOW_CHOICES = [1, 2, 4, 6, 8]
+SYCL_SWAP_CHOICES = [0, 16, 64, 96, 128]
+SYCL_PREFILL_CHOICES = [1024, 2048, 4096, 8192]
 BOOL_FIELDS = {
     "approvals": "yolo",
     "lazy load": "lazy",
@@ -196,7 +203,7 @@ BOOL_FIELDS = {
     "kv whole": "kv_whole",
     "gpu experts": "gpu_experts",
 }
-BARE_FLAGS = {"--kv-whole", "--no-gpu-experts"}
+BARE_FLAGS = {"--kv-whole", "--no-gpu-experts", "--kv-grow", "--no-kv-grow"}
 SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
 
@@ -481,6 +488,87 @@ def sycl_container_path(path: str | Path, root: Path) -> str | None:
     return f"{SYCL_MOUNT}/{rel.as_posix()}" if rel.parts else SYCL_MOUNT
 
 
+def _cpu_physical_cores() -> int:
+    """Physical cores, from /proc/cpuinfo's (physical id, core id) pairs."""
+    try:
+        text = Path("/proc/cpuinfo").read_text()
+    except OSError:
+        text = ""
+    pairs = set()
+    phys = core = None
+    for line in text.splitlines() + [""]:
+        if not line.strip():
+            if phys is not None and core is not None:
+                pairs.add((phys, core))
+            phys = core = None
+            continue
+        key, _, value = line.partition(":")
+        if key.strip() == "physical id":
+            phys = value.strip()
+        elif key.strip() == "core id":
+            core = value.strip()
+    return len(pairs) or (os.cpu_count() or 4)
+
+
+def _tuning(args: list[str], sycl: bool) -> dict:
+    """The engine-screen rows' starting values, as this build's flags spell them.
+
+    The Intel (SYCL) engine has its own flag set: --pool-workers, --spec,
+    --suffix-draft, --adapt-swaps, --prefill and --kv-grow. Reading the CUDA
+    engine's flag names off a SYCL config would show made-up numbers and,
+    worse, write flags that engine rejects (`unknown argument: --threads`).
+    """
+    if sycl:
+        return {
+            "kv": _flag(args, "--kv") or "int8",
+            "kv_whole": "--kv-grow" not in args,
+            # the engine's own default: every physical core except the host's
+            "threads": _flag_int(args, "--pool-workers", max(1, _cpu_physical_cores() - 1)),
+            "window": _flag_int(args, "--spec", 4),
+            "lookup": _flag_int(args, "--suffix-draft", 3),
+            "swaps": _flag_int(args, "--adapt-swaps", 96),
+            "vram_reserve": _flag_int(args, "--vram-reserve-mib", 0),
+            "ram_experts": 0,
+            "prompt_batch": _flag_int(args, "--prefill", 4096),
+            "prompt_cache": _flag_int(args, "--prompt-cache", 6),
+            "gpu_experts": True,
+        }
+    return {
+        "kv": _flag(args, "--kv") or "fp16",
+        "kv_whole": "--kv-whole" in args,
+        "threads": _flag_int(args, "--threads", max(1, (os.cpu_count() or 4) * 7 // 10)),
+        "window": _flag_int(args, "--window", 8),
+        "lookup": _flag_int(args, "--lookup", 3),
+        "swaps": _flag_int(args, "--expert-swaps", 64),
+        "vram_reserve": _flag_int(args, "--vram-reserve-mib", 0),
+        "ram_experts": _flag_int(args, "--ram-experts-mib", 0),
+        "prompt_batch": _flag_int(args, "--prompt-batch", 1024),
+        "prompt_cache": _flag_int(args, "--prompt-cache", 6),
+        "gpu_experts": "--no-gpu-experts" not in args,
+    }
+
+
+def model_is_sycl(model: dict | None) -> bool:
+    """True when this model starts the Intel (SYCL) engine."""
+    return is_sycl_config((model or {}).get("config"))
+
+
+def kv_choices(model: dict | None) -> list[str]:
+    return SYCL_KV_CHOICES if model_is_sycl(model) else KV_CHOICES
+
+
+def window_choices(model: dict | None) -> list[int]:
+    return SYCL_WINDOW_CHOICES if model_is_sycl(model) else WINDOW_CHOICES
+
+
+def swap_choices(model: dict | None) -> list[int]:
+    return SYCL_SWAP_CHOICES if model_is_sycl(model) else SWAP_CHOICES
+
+
+def prefill_choices(model: dict | None) -> list[int]:
+    return SYCL_PREFILL_CHOICES if model_is_sycl(model) else PROMPT_BATCH_CHOICES
+
+
 def engine_models() -> list[dict]:
     """Every model this launcher offers, biggest first.
 
@@ -536,20 +624,11 @@ def _installed_models() -> list[dict]:
             "path": gguf,
             "bytes": size,
             "ctx": _flag_int(args, "--max-context", 65536),
-            "threads": _flag_int(args, "--threads", max(1, (os.cpu_count() or 4) * 7 // 10)),
             "port": int(cfg.get("port") or 8080),
-            # the tuning knobs, as the model's own config has them: the menu
-            # opens on the numbers this machine was measured with
-            "kv": _flag(args, "--kv") or "fp16",
-            "kv_whole": "--kv-whole" in args,
-            "window": _flag_int(args, "--window", 8),
-            "lookup": _flag_int(args, "--lookup", 3),
-            "swaps": _flag_int(args, "--expert-swaps", 64),
-            "vram_reserve": _flag_int(args, "--vram-reserve-mib", 0),
-            "ram_experts": _flag_int(args, "--ram-experts-mib", 0),
-            "prompt_batch": _flag_int(args, "--prompt-batch", 1024),
-            "prompt_cache": _flag_int(args, "--prompt-cache", 6),
-            "gpu_experts": "--no-gpu-experts" not in args,
+            # the tuning knobs, as the model's own config has them (each
+            # engine spells them with its own flags): the menu opens on the
+            # numbers this machine was measured with
+            **_tuning(args, is_sycl_config(cfg)),
         })
     return found
 
@@ -703,6 +782,7 @@ def _folder_models(installed: list[dict]) -> list[dict]:
     # invisible path. A ready-made SYCL engine package runs on the host and
     # takes host paths, like the other backends.
     sycl = is_sycl_config(base)
+    tune = _tuning(base_args, sycl)
     container_engine = sycl and Path(str(base.get("exe") or "")).name.startswith("strata-sycl")
     mount = sycl_root(base) or ROOT
     found: list[dict] = []
@@ -744,10 +824,9 @@ def _folder_models(installed: list[dict]) -> list[dict]:
                 # card's tuning flags are copied: --pack, --mtp, --ple-gguf and
                 # --expert-profile name the base model's own files.
                 model_arg = container if container_engine else str(path)
-                engine_args_list = ["--native", model_arg, "--max-context", str(ctx),
-                                    "--threads", str(threads)]
+                engine_args_list = ["--native", model_arg, "--max-context", str(ctx)]
                 for flag in ("--prefill", "--spec", "--spec-min-p", "--ple-io",
-                             "--expert-cache", "--draft-vocab"):
+                             "--expert-cache", "--mtp-draft-vocab"):
                     value = _flag(base_args, flag)
                     if value is not None:
                         engine_args_list += [flag, value]
@@ -788,18 +867,8 @@ def _folder_models(installed: list[dict]) -> list[dict]:
                 "path": path,
                 "bytes": size,
                 "ctx": ctx,
-                "threads": threads,
                 "port": 8080,
-                "kv": kv or "fp16",
-                "kv_whole": "--kv-whole" in base_args,
-                "window": _flag_int(base_args, "--window", 8),
-                "lookup": _flag_int(base_args, "--lookup", 3),
-                "swaps": _flag_int(base_args, "--expert-swaps", 64),
-                "vram_reserve": _flag_int(base_args, "--vram-reserve-mib", 0),
-                "ram_experts": _flag_int(base_args, "--ram-experts-mib", 0),
-                "prompt_batch": _flag_int(base_args, "--prompt-batch", 1024),
-                "prompt_cache": _flag_int(base_args, "--prompt-cache", 6),
-                "gpu_experts": "--no-gpu-experts" not in base_args,
+                **tune,
             })
     return found
 
@@ -854,14 +923,49 @@ def _set_optional(args: list[str], flag: str, value: int) -> list[str]:
     return _set_flag(args, flag, str(value)) if value else _drop_flag(args, flag)
 
 
+def sycl_engine_args(base: list[str], settings: dict) -> list[str]:
+    """The rows written as the Intel (SYCL) engine's own flags.
+
+    That engine rejects every flag it does not know (`unknown argument:
+    --threads`), so only its flags are written: --max-context, --kv,
+    --kv-grow, --pool-workers, --spec, --suffix-draft, --adapt-swaps,
+    --vram-reserve-mib, --prefill and --prompt-cache. Everything else the
+    config carries (--mtp, --stream-experts, --expert-profile, --kv-resident,
+    --ple-io, --spec-min-p) stays exactly as setup wrote it.
+    """
+    args = list(base)
+    args = _set_flag(args, "--max-context", str(int(settings["ctx"])))
+    args = _set_flag(args, "--kv", str(settings["kv"]))
+    # whole window (the engine's default) or grows with the chat (--kv-grow)
+    if settings["kv_whole"]:
+        grew = "--kv-grow" in args
+        args = _drop_flag(args, "--kv-grow")
+        if grew:
+            args = _toggle_flag(args, "--no-kv-grow", True)
+    else:
+        args = _drop_flag(args, "--no-kv-grow")
+        args = _toggle_flag(args, "--kv-grow", True)
+    args = _set_flag(args, "--pool-workers", str(int(settings["threads"])))
+    args = _set_flag(args, "--spec", str(int(settings["window"])))
+    args = _set_flag(args, "--suffix-draft", str(int(settings["lookup"])))
+    args = _set_flag(args, "--adapt-swaps", str(int(settings["swaps"])))
+    args = _set_optional(args, "--vram-reserve-mib", int(settings["vram_reserve"]))
+    args = _set_flag(args, "--prefill", str(int(settings["prompt_batch"])))
+    args = _set_optional(args, "--prompt-cache", int(settings["prompt_cache"]))
+    return args
+
+
 def engine_args(model: dict, settings: dict) -> list[str]:
     """The engine argv this start would use: the config's own, retuned.
 
     Everything that makes the engine fast here -- the expert profile above all,
     which is a measurement this menu has no opinion about -- is kept; the rows
-    replace only the flags they show.
+    replace only the flags they show. The Intel (SYCL) engine has its own flag
+    names, so a SYCL config is retuned with those.
     """
     args = [str(a) for a in model["config"].get("args") or []]
+    if is_sycl_config(model["config"]):
+        return sycl_engine_args(args, settings)
     args = _set_flag(args, "--max-context", str(int(settings["ctx"])))
     args = _set_flag(args, "--threads", str(int(settings["threads"])))
     args = _set_flag(args, "--kv", str(settings["kv"]))
@@ -1417,11 +1521,17 @@ def defaults(model: dict, saved: dict) -> dict:
         out["session"] = saved["session"]
     if saved.get("harness") in me.HARNESSES:
         out["harness"] = saved["harness"]
-    if saved.get("kv") in KV_CHOICES:
+    if saved.get("kv") in kv_choices(model):
         out["kv"] = saved["kv"]
     if isinstance(saved.get("dir"), str):
         out["dir"] = saved["dir"]
     out["ctx"] = max(1024, min(out["ctx"], ctx_cap(model)))
+    out["window"] = max(1, min(out["window"], max(window_choices(model))))
+    if model_is_sycl(model):
+        # a CUDA/HIP value saved earlier (a 512-token prompt batch) must not
+        # shrink the Intel engine's prompt chunk
+        out["prompt_batch"] = max(min(prefill_choices(model)),
+                                 min(out["prompt_batch"], max(prefill_choices(model))))
     out["max"] = max(0, min(out["max"], 132096))
     out["threads"] = max(1, min(out["threads"], os.cpu_count() or 16))
     out["port"] = max(8000, min(out["port"], 9000))
@@ -1494,7 +1604,8 @@ class UI:
 
     def engine_rows(self) -> list[tuple[str, str, str, str]]:
         s = self.s
-        return [
+        sycl = model_is_sycl(self.model)
+        rows = [
             ("kv cache", s["kv"], "the attention caches' format", "choice"),
             ("kv whole", "whole window" if s["kv_whole"] else "grows with the chat",
              "VRAM for the KV cache up front", "bool"),
@@ -1503,13 +1614,20 @@ class UI:
             ("expert swaps", str(s["swaps"]), "experts moved into VRAM mid-answer", "choice"),
             ("vram reserve", "auto" if not s["vram_reserve"] else f"{s['vram_reserve']} MiB",
              "VRAM kept free beside the cache", "choice"),
-            ("ram experts", ram_text(s["ram_experts"]),
-             "RAM held for the experts outside VRAM", "choice"),
+        ]
+        if not sycl:
+            # these two are the CUDA/HIP engine's flags: the Intel engine has
+            # no matching switch, so its screen does not offer them
+            rows.append(("ram experts", ram_text(s["ram_experts"]),
+                         "RAM held for the experts outside VRAM", "choice"))
+        rows += [
             ("prompt batch", str(s["prompt_batch"]), "prompt tokens read at a time", "choice"),
             ("prompt cache", str(s["prompt_cache"]), "checkpoints of the conversation", "choice"),
-            ("gpu experts", "on" if s["gpu_experts"] else "off",
-             "routed experts on the card", "bool"),
         ]
+        if not sycl:
+            rows.append(("gpu experts", "on" if s["gpu_experts"] else "off",
+                         "routed experts on the card", "bool"))
+        return rows
 
     def rows_for(self, screen: str) -> list[tuple[str, str, str, str]]:
         return self.engine_rows() if screen == "engine" else self.settings_rows()
@@ -1554,20 +1672,21 @@ class UI:
             field = BOOL_FIELDS[name]
             s[field] = not s[field]
         elif name == "kv cache":
-            i = KV_CHOICES.index(s["kv"]) if s["kv"] in KV_CHOICES else 1
-            s["kv"] = KV_CHOICES[(i + delta) % len(KV_CHOICES)]
+            choices = kv_choices(self.model)
+            i = choices.index(s["kv"]) if s["kv"] in choices else 0
+            s["kv"] = choices[(i + delta) % len(choices)]
         elif name == "window":
-            s["window"] = self._cycle(WINDOW_CHOICES, s["window"], delta)
+            s["window"] = self._cycle(window_choices(self.model), s["window"], delta)
         elif name == "lookup":
             s["lookup"] = self._cycle(LOOKUP_CHOICES, s["lookup"], delta)
         elif name == "expert swaps":
-            s["swaps"] = self._cycle(SWAP_CHOICES, s["swaps"], delta)
+            s["swaps"] = self._cycle(swap_choices(self.model), s["swaps"], delta)
         elif name == "vram reserve":
             s["vram_reserve"] = self._cycle(VRAM_CHOICES, s["vram_reserve"], delta)
         elif name == "ram experts":
             s["ram_experts"] = self._cycle(RAM_CHOICES, s["ram_experts"], delta)
         elif name == "prompt batch":
-            s["prompt_batch"] = self._cycle(PROMPT_BATCH_CHOICES, s["prompt_batch"], delta)
+            s["prompt_batch"] = self._cycle(prefill_choices(self.model), s["prompt_batch"], delta)
         elif name == "prompt cache":
             s["prompt_cache"] = self._cycle(PROMPT_CACHE_CHOICES, s["prompt_cache"], delta)
 
@@ -2051,9 +2170,13 @@ class UI:
 def _flag_summary(model: dict, settings: dict) -> list[str]:
     """The flags this start sets, as the screen under the rows prints them."""
     args = engine_args(model, settings)
-    keep = ("--kv", "--kv-whole", "--window", "--lookup",
-            "--expert-swaps", "--vram-reserve-mib", "--ram-experts-mib",
-            "--prompt-batch", "--prompt-cache", "--no-gpu-experts")
+    if model_is_sycl(model):
+        keep = ("--kv", "--kv-grow", "--no-kv-grow", "--spec", "--suffix-draft",
+                "--adapt-swaps", "--vram-reserve-mib", "--prefill", "--prompt-cache")
+    else:
+        keep = ("--kv", "--kv-whole", "--window", "--lookup",
+                "--expert-swaps", "--vram-reserve-mib", "--ram-experts-mib",
+                "--prompt-batch", "--prompt-cache", "--no-gpu-experts")
     out: list[str] = []
     for flag in keep:
         if flag not in args:
