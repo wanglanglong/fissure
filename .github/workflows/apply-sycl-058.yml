@@ -1,0 +1,62 @@
+name: Apply the Intel (SYCL) 0.5.8 saved-tuning fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the patch
+        run: |
+          set -e
+          cat > /tmp/p.b64 <<'EOF'
+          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
+          EOF
+          tr -d ' \n' < /tmp/p.b64 | base64 -d | gunzip > /tmp/p.patch
+          echo "498e13a580c0ff0d88aff83166fd83c9deb1363db5b3f685c2f44a926a2cfebc  /tmp/p.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/p.patch
+          python3 -m py_compile fissure.py fissure_core.py fissure_ui.py packaging/build.py
+          git config user.name "wanglanglong"
+          git config user.email "wanglanglong@users.noreply.github.com"
+          git add fissure.py README.md packaging/variants.json
+          git commit -m "Keep saved tuning to the engine that saved it, and lend MTP to same-architecture folder models (0.5.8)" -m "A SYCL model now ignores context, window, swaps, prefill, KV state, KV format and threads saved by CUDA/HIP or by 0.5.7 or older (no engine key). Those are another card's numbers: a 1,048,576-token context is 14 GB of KV cache on a 16 GB Arc and can leave the expert cache almost no VRAM, which is what takes an Arc A770 with Qwen4-35B-A3B down to about 7 tok/s instead of the 40+ measured with the engine's own flags. The settings file now records engine (sycl or gpu). A folder GGUF of the same architecture as the installed model also gets its --mtp draft layer, so speculative decoding works for it too." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push
