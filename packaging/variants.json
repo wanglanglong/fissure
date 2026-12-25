@@ -1,5 +1,5 @@
 {
-  "version": "0.5.4",
+  "version": "0.5.5",
   "homepage": "https://github.com/wanglanglong/fissure",
   "maintainer": "wanglanglong <wanglanglong@users.noreply.github.com>",
   "variants": [
@@ -25,8 +25,9 @@
       "label": "Intel · Level Zero (SYCL)",
       "blurb": "The strata engine on Intel Arc through oneAPI Level Zero.",
       "requires": [
-        "an engine install built with --backend sycl (setup.sh --backend sycl)",
-        "Intel's Level Zero runtime and the Arc driver"
+        "a PolyStrata checkout with the SYCL engine built (docs/INTEL_ARC.md: ./setup.sh --backend sycl; Docker plus the strata-sycl-dev image)",
+        "Intel's Level Zero runtime and the Arc driver (xe for B-series, i915 for A-series)",
+        "your user in the render group, for /dev/dri/renderD128"
       ],
       "env": {}
     },

@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.4 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.5 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.4_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.5_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.4-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.5-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.
@@ -110,7 +110,9 @@ with the package's backend, which compiles the engine and installs a model
 (`FISSURE_SKIP_ENGINE=1` skips that half). It lives in `terminal/` inside that
 setup; `fissure` looks for it at
 `$STRATA_HOME`, then `~/strata`, `~/polystrata` and `~/PolyStrata`, never ships
-or substitutes one, and says where it looked when it finds nothing.
+or substitutes one, and says where it looked when it finds nothing. For the
+Intel package it also builds the SYCL engine in `strata-sycl-dev` with Docker
+first when no SYCL build is there.
 `--attach http://127.0.0.1:8080` still talks to an engine someone else started.
 Building the packages is in
 [`packaging/README.md`](packaging/README.md); what each variant needs is in
@@ -233,6 +235,26 @@ starts `serve/server.py` with the engine's environment (`env-amd.sh`, the
 `render` group for `/dev/kfd`, `STRATA_HOME` on a POSIX install; the venv's own
 `python.exe` on Windows). There is no second engine behind this menu: no
 Vulkan, no llama.cpp. Metal is the same engine's build on an Apple Silicon Mac.
+
+**Intel Arc (`sycl`)** is Linux only: the engine has no Windows or macOS Intel
+build. PolyStrata's `./setup.sh --backend sycl` writes each model's config with
+`--native` for the GGUF, paths as the SYCL engine's Docker container sees them
+(`/work/...`), and `exe` set to `engine/sycl/serve/strata-sycl.sh`. That wrapper
+runs the engine in the `strata-sycl-dev` image and mounts the PolyStrata
+checkout (or `$STRATA_SYCL_ROOT`) at `/work`. `fissure` maps those `/work/...`
+paths back to the host folder (`sycl_root`) to find and size the model, starts
+the same config with `engine/sycl/serve/server_intel.py` when the checkout has
+it (setup's SYCL run scripts do), and checks that your user can open
+`/dev/dri/renderD*` (the `render` group). The ready-made Intel engine package
+the Terminal installs (`"exe": "component:strata-engine"`) runs on the host
+and needs none of that mapping. A GGUF in `models/` is also named through
+`--native`; on the Docker path it must sit under the mount folder (the
+PolyStrata checkout, or `$STRATA_SYCL_ROOT`), because the container cannot see
+a file outside it -- `fissure` skips such a file with a note. Building the
+engine is still PolyStrata's job (`docs/INTEL_ARC.md`); on Linux the
+`fissure-intel-sycl` package's `install.sh` builds the `strata-sycl-dev` image
+and the engine with Docker first when they are missing, then runs
+`setup.sh --backend sycl`.
 
 ## Harnesses
 

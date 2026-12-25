@@ -113,6 +113,24 @@ if [ "$backend" = hip ]; then
 	STRATA_EXPERIMENTAL_GFX1012=1
 	export STRATA_EXPERIMENTAL_GFX1012
 fi
+# Intel Arc: setup writes the SYCL config, but the SYCL engine is compiled in
+# Docker beforehand (docs/INTEL_ARC.md). Skip when a build is already there.
+if [ "$backend" = sycl ] && [ ! -x engine/build-sycl-aot/strata ] && [ ! -x engine/build-sycl/strata ]; then
+	if ! command -v docker >/dev/null 2>&1; then
+		echo "install.sh: the Intel (SYCL) engine is built in Docker: install docker and run this again." >&2
+		exit 1
+	fi
+	if ! docker image inspect strata-sycl-dev >/dev/null 2>&1; then
+		echo "building the strata-sycl-dev image (about 6 minutes, 13 GB) ..."
+		docker build --pull -t strata-sycl-dev engine/sycl/tools || exit 1
+	fi
+	echo "building the SYCL engine (SPIR-V, compiled at the first start) ..."
+	parent=$(dirname "$engine_root")
+	name=$(basename "$engine_root")
+	docker run --rm -u "$(id -u):$(id -g)" -v "$parent:/work" \
+		-e REPO="/work/$name" -e BUILD_DIR="/work/$name/engine/build-sycl" \
+		strata-sycl-dev "cd /work/$name && bash engine/sycl/tools/build.sh strata" || exit 1
+fi
 # setup installs the engine and a model, and leaves starting it to fissure.
 # Its own flags pass through, so a model that fits this machine can be named
 # here (`--family tiel`, `--model UD-IQ3_XXS`, ...).

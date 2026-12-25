@@ -94,7 +94,10 @@ TERMINAL = ROOT / "terminal"
 SERVER = TERMINAL / "serve" / "server.py"
 TOKENIZER_TOOL = TERMINAL / "tools" / "strata_tokenizer.py"
 ENV_SH = ROOT / "env-amd.sh"
-VERSION = "0.5.4"
+# PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
+# setup's SYCL run scripts start this one when the checkout has it.
+SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
+VERSION = "0.5.5"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -254,6 +257,25 @@ def backend_name() -> str:
     return _ACTIVE_BACKEND if _ACTIVE_BACKEND in BACKENDS else "auto"
 
 
+def effective_backend(model: dict | None = None) -> str:
+    """backend_name(), or the backend the model's own config names on `auto`.
+
+    A plain checkout has no package pin, so `auto` is what it reports; the
+    config setup wrote still says which build it starts (`sycl` for an Intel
+    Arc), and that is what decides the Intel server and the card access check.
+    """
+    name = backend_name()
+    if name != "auto":
+        return name
+    cfg = (model or {}).get("config") or {}
+    named = str(cfg.get("backend") or "").strip().lower()
+    if named in BACKENDS and named != "auto":
+        return named
+    if Path(str(cfg.get("exe") or "")).name.startswith("strata-sycl"):
+        return "sycl"
+    return "auto"
+
+
 def backend_short() -> str:
     """A few words for the banner line, where the label above is too long."""
     name = backend_name()
@@ -400,6 +422,65 @@ def ctx_note(model: dict, ctx: int, kv: str) -> str:
     return "  ·  ".join(bits)
 
 
+# ------------------------------------------------------------ Intel Arc (SYCL)
+# The SYCL engine (Intel Arc on Linux) can run in a Docker container: the
+# wrapper `engine/sycl/serve/strata-sycl.sh` mounts one host folder at /work,
+# and every path in the config's args is the container's (`/work/...`).
+# `sycl_root` (or $STRATA_SYCL_ROOT) names that host folder; it defaults to the
+# checkout that holds the wrapper. A ready-made SYCL engine package (the
+# Terminal's `component:strata-engine`) runs on the host and needs no mapping.
+SYCL_MOUNT = "/work"
+
+
+def _sycl_wrappers() -> list[Path]:
+    """Where the SYCL engine wrapper lives: `<checkout>/engine/sycl/serve/strata-sycl.sh`
+    in current PolyStrata, `<checkout>/sycl/serve/strata-sycl.sh` in older trees,
+    and a flat `terminal/engine-sycl/` copy if someone put one there."""
+    return [ROOT / "engine" / "sycl" / "serve" / "strata-sycl.sh",
+            ROOT / "sycl" / "serve" / "strata-sycl.sh",
+            ROOT / "terminal" / "engine-sycl" / "strata-sycl.sh"]
+
+
+def is_sycl_config(cfg: dict | None) -> bool:
+    """True for a run config that drives the Intel (SYCL) engine."""
+    cfg = cfg or {}
+    return (str(cfg.get("backend") or "").strip().lower() == "sycl"
+            or Path(str(cfg.get("exe") or "")).name.startswith("strata-sycl"))
+
+
+def sycl_root(cfg: dict | None = None) -> Path | None:
+    """The host folder a SYCL config's /work paths live under, or None."""
+    cfg = cfg or {}
+    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+    for candidate in (cfg.get("sycl_root"), env.get("STRATA_SYCL_ROOT"),
+                      os.environ.get("STRATA_SYCL_ROOT")):
+        if candidate:
+            return Path(str(candidate)).expanduser()
+    exe = Path(str(cfg.get("exe") or ""))
+    if exe.name.startswith("strata-sycl") and len(exe.parents) > 3:
+        return exe.parents[3]          # <checkout>/engine/sycl/serve/script -> <checkout>
+    return None
+
+
+def sycl_host_path(value: str | Path, cfg: dict, *, default_root: Path | None = None) -> Path:
+    """A SYCL config's path as the host sees it: `/work/...` maps under the mount root."""
+    text = str(value)
+    if text == SYCL_MOUNT or text.startswith(SYCL_MOUNT + "/"):
+        root = sycl_root(cfg) or default_root or ROOT
+        rest = text[len(SYCL_MOUNT):].lstrip("/")
+        return root / rest if rest else root
+    return Path(text)
+
+
+def sycl_container_path(path: str | Path, root: Path) -> str | None:
+    """The container path of a host file under `root`, or None when it is outside the mount."""
+    try:
+        rel = Path(path).resolve().relative_to(Path(root).resolve())
+    except (OSError, ValueError):
+        return None
+    return f"{SYCL_MOUNT}/{rel.as_posix()}" if rel.parts else SYCL_MOUNT
+
+
 def engine_models() -> list[dict]:
     """Every model this launcher offers, biggest first.
 
@@ -415,7 +496,13 @@ def engine_models() -> list[dict]:
 
 
 def _installed_models() -> list[dict]:
-    """The engine's installed models, one row per `strata-*.json` config."""
+    """The engine's installed models, one row per `strata-*.json` config.
+
+    A config names its GGUF with `--model` (the strata-poly engine) or
+    `--native` (the strata engine and the Intel SYCL port). A SYCL config's
+    paths are the container's (`/work/...`), so they are mapped back to the
+    host folder the wrapper mounts before the file is checked and sized.
+    """
     found: list[dict] = []
     for path in sorted(TERMINAL.glob("strata-*.json")):
         if path.name.endswith(".bak"):
@@ -425,9 +512,10 @@ def _installed_models() -> list[dict]:
         except (OSError, ValueError):
             continue
         args = [str(a) for a in cfg.get("args") or []]
-        if "--model" not in args[:-1]:
+        gguf_arg = _flag(args, "--model") or _flag(args, "--native")
+        if not gguf_arg:
             continue
-        gguf = Path(args[args.index("--model") + 1])
+        gguf = sycl_host_path(gguf_arg, cfg, default_root=ROOT)
         if not gguf.is_file():
             continue                    # an uninstalled model keeps its config until setup removes it
         size = 0
@@ -513,8 +601,11 @@ def _engine_fallback() -> dict:
             ROOT / "terminal" / "engine-poly" / ("strata-poly.exe" if win else "strata-poly"),
             ROOT / "terminal" / "engine" / strata,
             ROOT / "terminal" / "engine-cuda12" / strata,
-            ROOT / "terminal" / "engine-sycl" / "strata-sycl.sh",
         ]
+        sycl_exe = next((p for p in _sycl_wrappers() if p.is_file()), None)
+        if backend == "sycl" or (backend == "auto" and sycl_exe is not None
+                                 and not any(p.is_file() for p in candidates)):
+            candidates.insert(0, sycl_exe or _sycl_wrappers()[0])
         cwd = ROOT / "terminal"
     exe = next((p for p in candidates if p.is_file()), candidates[0])
     lib_dirs: list[str] = []
@@ -536,6 +627,15 @@ def _engine_fallback() -> dict:
     if backend == "auto" and str(meta.get("backend") or "").lower() in BACKENDS:
         backend = str(meta["backend"]).lower()
     cfg = {"exe": str(exe), "cwd": str(cwd), "lib_dirs": lib_dirs}
+    if exe.name.startswith("strata-sycl"):
+        # strata-sycl.sh mounts the folder above its "repo" (engine/) at /work
+        # and runs build-sycl-aot/strata from there; a JIT build is named to it.
+        here = exe.parents[2] if len(exe.parents) > 2 else exe.parent
+        mount = exe.parents[3] if len(exe.parents) > 3 else ROOT
+        cfg.update({"sycl_root": str(mount), "backend": "sycl"})
+        if not (here / "build-sycl-aot" / "strata").is_file() and (here / "build-sycl" / "strata").is_file():
+            cfg["env"] = {"STRATA_SYCL_BIN": "build-sycl/strata"}
+        backend = "sycl"
     if backend in BACKENDS and backend != "auto":
         cfg["backend"] = backend
     return cfg
@@ -548,6 +648,19 @@ def _engine_base(installed: list[dict]) -> dict:
     config setup wrote still names this machine's engine (even if its model
     file is gone). With no config at all, find the engine binary setup built.
     """
+    want = backend_name()
+    if want != "auto" and installed:
+        # a checkout can hold old configs from another card: the engine wanted
+        # here is the one that says so (and a SYCL container wrapper first)
+        def rank(m: dict) -> tuple[int, int]:
+            cfg = m["config"]
+            sycl_wrapper = Path(str(cfg.get("exe") or "")).name.startswith("strata-sycl")
+            same = (str(cfg.get("backend") or "").lower() == want
+                    or (want == "sycl" and is_sycl_config(cfg)))
+            return (0 if same and sycl_wrapper else 1 if same else 2, 0)
+        best = min(installed, key=rank)
+        if rank(best)[0] < 2:
+            return best["config"]
     if installed:
         return installed[0]["config"]
     for path in sorted(TERMINAL.glob("strata-*.json")):
@@ -580,9 +693,18 @@ def _folder_models(installed: list[dict]) -> list[dict]:
     base = _engine_base(installed)
     base_args = [str(a) for a in (base.get("args") or [])]
     tokenizer_fallback = str(base.get("tokenizer") or "")
+    if tokenizer_fallback:
+        tokenizer_fallback = str(sycl_host_path(tokenizer_fallback, base, default_root=ROOT))
     threads = _flag_int(base_args, "--threads", max(1, (os.cpu_count() or 4) * 7 // 10))
     ctx = _flag_int(base_args, "--max-context", 65536)
     kv = _flag(base_args, "--kv")
+    # The Intel engine reads `--native`; the Docker wrapper (strata-sycl.sh)
+    # sees only the mount folder as /work, so a GGUF outside it would be an
+    # invisible path. A ready-made SYCL engine package runs on the host and
+    # takes host paths, like the other backends.
+    sycl = is_sycl_config(base)
+    container_engine = sycl and Path(str(base.get("exe") or "")).name.startswith("strata-sycl")
+    mount = sycl_root(base) or ROOT
     found: list[dict] = []
     known = {m["path"].resolve() for m in installed}
     for root in model_dirs():
@@ -597,6 +719,13 @@ def _folder_models(installed: list[dict]) -> list[dict]:
             if resolved in known:
                 continue                    # already offered by an installed config
             known.add(resolved)
+            container: str | None = None
+            if container_engine:
+                container = sycl_container_path(path, mount)
+                if container is None:
+                    print("  " + me.c(me.DIM, f"{path} is not under {mount}, which the Intel (SYCL) "
+                          "engine mounts at /work: skipped"), file=sys.stderr)
+                    continue
             size = 0
             for shard in path.parent.glob("*.gguf"):
                 try:
@@ -610,14 +739,35 @@ def _folder_models(installed: list[dict]) -> list[dict]:
             if not tokenizer:
                 note = ""
             arch = str(base.get("arch") or "") or _gguf_arch(path)
-            engine_args_list = ["--model", str(path), "--max-context", str(ctx),
-                                "--threads", str(threads)]
+            if sycl:
+                # the SYCL engine reads the GGUF through --native, and only the
+                # card's tuning flags are copied: --pack, --mtp, --ple-gguf and
+                # --expert-profile name the base model's own files.
+                model_arg = container if container_engine else str(path)
+                engine_args_list = ["--native", model_arg, "--max-context", str(ctx),
+                                    "--threads", str(threads)]
+                for flag in ("--prefill", "--spec", "--spec-min-p", "--ple-io",
+                             "--expert-cache", "--draft-vocab"):
+                    value = _flag(base_args, flag)
+                    if value is not None:
+                        engine_args_list += [flag, value]
+                for flag in ("--stream-experts", "--no-prefill-borrow"):
+                    if flag in base_args:
+                        engine_args_list.append(flag)
+            else:
+                engine_args_list = ["--model", str(path), "--max-context", str(ctx),
+                                    "--threads", str(threads)]
             if kv:
                 engine_args_list += ["--kv", kv]
             if "--kv-whole" in base_args:
                 engine_args_list.append("--kv-whole")
-            cfg = {key: base[key] for key in ("exe", "cwd", "lib_dirs", "backend")
+            cfg = {key: base[key] for key in ("exe", "cwd", "lib_dirs", "backend",
+                                              "sycl_root", "env")
                    if key in base and base[key] not in (None, "")}
+            if sycl:
+                cfg["backend"] = "sycl"
+                if container_engine:
+                    cfg["sycl_root"] = str(mount)
             cfg.update({
                 "args": engine_args_list,
                 "tokenizer": tokenizer,
@@ -755,6 +905,10 @@ def derived_config(model: dict, settings: dict) -> Path:
     cfg.pop("args_written", None)                       # setup's record does not describe our argv
     cfg["port"] = int(settings["port"])
     cfg["open_browser"] = False
+    # The server reads the tokenizer on the host; a /work path is the engine's
+    # container spelling, so the config it is handed names the host folder.
+    if isinstance(cfg.get("tokenizer"), str) and cfg["tokenizer"].startswith(SYCL_MOUNT + "/"):
+        cfg["tokenizer"] = str(sycl_host_path(cfg["tokenizer"], cfg, default_root=ROOT))
     folder = STATE / "configs"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / model["slug"]
@@ -776,7 +930,9 @@ def tokenizer_dir(model: dict) -> Path:
     folder has none named, and gets one built beside the file.
     """
     named = str(model["config"].get("tokenizer") or "")
-    return Path(named) if named else Path(model["path"]).parent / "tokenizer"
+    if named:
+        return sycl_host_path(named, model["config"], default_root=ROOT)
+    return Path(model["path"]).parent / "tokenizer"
 
 
 def ensure_tokenizer(model: dict) -> Path:
@@ -815,7 +971,10 @@ def ensure_tokenizer(model: dict) -> Path:
 
 def server_argv(model: dict, settings: dict) -> list[str]:
     python = VENV_PY if VENV_PY.is_file() else Path(sys.executable)
-    return [str(python), str(SERVER), "--engine", "strata",
+    server = SERVER
+    if effective_backend(model) == "sycl" and SERVER_INTEL.is_file():
+        server = SERVER_INTEL           # adds the Intel Monitor readings to serve/server.py
+    return [str(python), str(server), "--engine", "strata",
             "--config", str(derived_config(model, settings)),
             "--host", "127.0.0.1", "--port", str(int(settings["port"]))] + server_extra(settings)
 
@@ -844,13 +1003,29 @@ def _in_render_group() -> bool:
 
 
 def ensure_card_access(argv: list[str]) -> None:
-    """HIP opens /dev/kfd, which is root:render. A login shell that predates
-    the usermod still carries its old groups; `sg render` fixes that for this
-    process tree without asking for a password or a new login."""
+    """HIP opens /dev/kfd and the Intel (SYCL) engine opens /dev/dri/renderD*,
+    which are root:render. A login shell that predates the usermod still
+    carries its old groups; `sg render` fixes that for this process tree
+    without asking for a password or a new login."""
     if os.name != "posix":
         return                      # no /dev/kfd, no `sg`: nothing to re-exec into
-    if backend_name() not in ("auto", "hip"):
-        return                      # CUDA and Level Zero need no /dev/kfd
+    name = backend_name()
+    if name == "sycl":
+        render = next((p for p in sorted(Path("/dev/dri").glob("renderD*")) if p.exists()), None)
+        if render is None or os.access(render, os.R_OK | os.W_OK):
+            return
+        if os.environ.get("FISSURE_CARD_SHELL") == "1" or not _in_render_group():
+            print(f"  note: {render} is not readable here. Log out and back in, or run"
+                  " `newgrp render` first: the Intel engine needs the card.", file=sys.stderr)
+            return
+        if not shutil.which("sg"):
+            return
+        env = dict(os.environ, FISSURE_CARD_SHELL="1")
+        os.execvpe("sg", ["sg", "render", "-c",
+                          shlex.join([sys.executable, str(Path(__file__).resolve()), *argv])], env)
+        return
+    if name not in ("auto", "hip"):
+        return                      # CUDA needs no /dev/kfd
     kfd = Path("/dev/kfd")
     if not kfd.exists() or os.access(kfd, os.R_OK | os.W_OK):
         return
@@ -884,7 +1059,7 @@ def tail(path: Path, lines: int = 12) -> list[str]:
 
 def engine_argv(model: dict, settings: dict) -> list[str]:
     """The argv for this start, on the engine build this install was made for."""
-    name = backend_name()
+    name = effective_backend(model)
     if name in ("auto", "hip"):
         return with_card_env(server_argv(model, settings))
     return server_argv(model, settings)
@@ -895,8 +1070,9 @@ def start_engine(model: dict, settings: dict) -> subprocess.Popen:
     # a POSIX install, venv/Scripts/python.exe on Windows, the Metal build on a
     # Mac. They are all the same engine and the same server.
     argv = engine_argv(model, settings)
+    active = effective_backend(model)
     env = dict(os.environ, **{name: str(ROOT) for name in HOME_ENV},
-               **BACKENDS[backend_name()]["env"])
+               **(BACKENDS[active]["env"] if active in BACKENDS else {}))
     log = log_path(model, settings)
     log.parent.mkdir(parents=True, exist_ok=True)
     fh = log.open("ab")

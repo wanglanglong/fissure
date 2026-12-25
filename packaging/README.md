@@ -14,7 +14,7 @@ engine install you already have (`$STRATA_HOME`, else `~/strata`,
 | package | vendor | backend | engine build |
 |---|---|---|---|
 | `fissure-amd-rocm` | AMD | `hip` | ROCm/HIP |
-| `fissure-intel-sycl` | Intel | `sycl` | Level Zero |
+| `fissure-intel-sycl` | Intel | `sycl` | Level Zero (SYCL, in the `strata-sycl-dev` Docker image) |
 | `fissure-nvidia-cuda` | NVIDIA | `cuda` | CUDA |
 
 Every package also carries an empty `models/` folder beside the launcher
@@ -36,10 +36,16 @@ find one.
 The Linux `.tar.gz` and macOS `install.sh` make that engine install when there
 is none: they clone PolyStrata into `$STRATA_HOME` and run its `setup.sh` with
 the variant's backend, which compiles it for the card and installs a model.
-`FISSURE_SKIP_ENGINE=1` keeps them to the launcher, and any other argument is
-passed to `setup.sh` (`./install.sh --family tiel` picks the model setup
-installs, which matters on a machine below its default model's RAM). A `.deb`
-never touches the engine, and the Windows zips leave it to `START-HERE.bat`.
+For `fissure-intel-sycl` that setup needs the SYCL engine built first, so when
+no `engine/build-sycl-aot/strata` or `engine/build-sycl/strata` is there,
+`install.sh` builds the `strata-sycl-dev` image and the engine with Docker
+(SPIR-V, compiled at the first start), then runs `./setup.sh --backend sycl`.
+There is no Intel variant for Windows or macOS: the engine has no Intel build
+there. `FISSURE_SKIP_ENGINE=1` keeps the installers to the launcher, and any
+other argument is passed to `setup.sh` (`./install.sh --family tiel` picks the
+model setup installs, which matters on a machine below its default model's
+RAM). A `.deb` never touches the engine, and the Windows zips leave it to
+`START-HERE.bat`.
 
 ## Windows and macOS
 
