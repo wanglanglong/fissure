@@ -97,7 +97,7 @@ ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.6"
+VERSION = "0.5.7"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -510,6 +510,18 @@ def _cpu_physical_cores() -> int:
     return len(pairs) or (os.cpu_count() or 4)
 
 
+def _sycl_pool_workers(value: int) -> int:
+    """The Intel engine's CPU expert pool wants physical cores, not SMT threads.
+
+    Its own default is every physical core except the one the host loop spins
+    on. A thread count saved from another backend (12 on a 6-core, 12-thread
+    CPU) gives the pool more workers than the host loop has cores, and the
+    pool that feeds the card runs slower (PolyStrata's Arc notes: 32 pool
+    workers on a 16-core CPU are 13% slower than 14).
+    """
+    return max(1, min(int(value), _cpu_physical_cores()))
+
+
 def _tuning(args: list[str], sycl: bool) -> dict:
     """The engine-screen rows' starting values, as this build's flags spell them.
 
@@ -583,6 +595,29 @@ def engine_models() -> list[dict]:
     return found
 
 
+def _gguf_bytes(path: Path) -> int:
+    """One model's own size: the file, or all parts of the split set it starts.
+
+    A folder that holds several quants must not report the folder's total on
+    every row: on a 16 GB card a smaller quant fits in VRAM and a larger one
+    streams its experts over PCIe, and the size is how a person tells them apart.
+    """
+    split = SPLIT.search(path.name)
+    files = [path]
+    if split:
+        prefix = path.name[:split.start()]
+        parts = int(split.group(2))
+        files = [path.parent / f"{prefix}-{i:05d}-of-{parts:05d}.gguf"
+                 for i in range(1, parts + 1)]
+    size = 0
+    for f in files:
+        try:
+            size += f.stat().st_size
+        except OSError:
+            pass
+    return size
+
+
 def _installed_models() -> list[dict]:
     """The engine's installed models, one row per `strata-*.json` config.
 
@@ -606,12 +641,7 @@ def _installed_models() -> list[dict]:
         gguf = sycl_host_path(gguf_arg, cfg, default_root=ROOT)
         if not gguf.is_file():
             continue                    # an uninstalled model keeps its config until setup removes it
-        size = 0
-        for shard in gguf.parent.glob("*.gguf"):
-            try:
-                size += shard.stat().st_size
-            except OSError:
-                pass
+        size = _gguf_bytes(gguf)
         name = str(cfg.get("model_name") or gguf.stem)
         found.append({
             "name": name,
@@ -806,12 +836,7 @@ def _folder_models(installed: list[dict]) -> list[dict]:
                     print("  " + me.c(me.DIM, f"{path} is not under {mount}, which the Intel (SYCL) "
                           "engine mounts at /work: skipped"), file=sys.stderr)
                     continue
-            size = 0
-            for shard in path.parent.glob("*.gguf"):
-                try:
-                    size += shard.stat().st_size
-                except OSError:
-                    pass
+            size = _gguf_bytes(path)
             stem = SPLIT.sub("", path.name) if split else path.stem
             ident = re.sub(r"[^a-z0-9._-]+", "-", stem.lower()).strip("-") or "model"
             # no tokenizer to lend: ensure_tokenizer() builds one from this file
@@ -945,7 +970,7 @@ def sycl_engine_args(base: list[str], settings: dict) -> list[str]:
     else:
         args = _drop_flag(args, "--no-kv-grow")
         args = _toggle_flag(args, "--kv-grow", True)
-    args = _set_flag(args, "--pool-workers", str(int(settings["threads"])))
+    args = _set_flag(args, "--pool-workers", str(_sycl_pool_workers(settings["threads"])))
     args = _set_flag(args, "--spec", str(int(settings["window"])))
     args = _set_flag(args, "--suffix-draft", str(int(settings["lookup"])))
     args = _set_flag(args, "--adapt-swaps", str(int(settings["swaps"])))
@@ -1534,6 +1559,8 @@ def defaults(model: dict, saved: dict) -> dict:
                                  min(out["prompt_batch"], max(prefill_choices(model))))
     out["max"] = max(0, min(out["max"], 132096))
     out["threads"] = max(1, min(out["threads"], os.cpu_count() or 16))
+    if model_is_sycl(model):
+        out["threads"] = _sycl_pool_workers(out["threads"])
     out["port"] = max(8000, min(out["port"], 9000))
     out["temp"] = max(0.0, min(out["temp"], 1.5))
     return out
@@ -1568,6 +1595,7 @@ class UI:
     # -- rows ----------------------------------------------------------
     def settings_rows(self) -> list[tuple[str, str, str, str]]:
         s = self.s
+        cores = _cpu_physical_cores() if model_is_sycl(self.model) else (os.cpu_count() or 16)
         ceiling = "unlimited" if not s["max"] else f"{s['max']} tokens"
         work = str(s["dir"] or "").strip()
         work_note = "the sandbox for the files session"
@@ -1581,7 +1609,7 @@ class UI:
             ("temperature", f"{s['temp']:.2f}",
              "chat sampling; pi sends its own", "choice"),
             ("threads", str(s["threads"]),
-             f"CPU threads for the experts · {os.cpu_count() or 16} cores", "number"),
+             f"CPU threads for the experts · {cores} cores", "number"),
             ("port", str(s["port"]), "127.0.0.1", "number"),
             ("session", s["session"], SESSION_HELP[s["session"]], "choice"),
             ("harness", harness_label(s.get("harness") or DEFAULT_HARNESS),
@@ -1655,7 +1683,8 @@ class UI:
         elif name == "temperature":
             s["temp"] = max(0.0, min(1.5, round(s["temp"] + 0.05 * delta, 2)))
         elif name == "threads":
-            s["threads"] = max(1, min(os.cpu_count() or 16, s["threads"] + delta))
+            cores = _cpu_physical_cores() if model_is_sycl(self.model) else (os.cpu_count() or 16)
+            s["threads"] = max(1, min(cores, s["threads"] + delta))
         elif name == "port":
             s["port"] = max(8000, min(9000, s["port"] + delta))
         elif name == "session":
@@ -1744,7 +1773,8 @@ class UI:
         limits = {
             "context": (1024, ctx_cap(self.model), "ctx"),
             "max tokens": (0, 132096, "max"),
-            "threads": (1, os.cpu_count() or 16, "threads"),
+            "threads": (1, _cpu_physical_cores() if model_is_sycl(self.model)
+                        else (os.cpu_count() or 16), "threads"),
             "port": (8000, 9000, "port"),
             "max steps": (1, 64, "max_steps"),
         }
@@ -2239,6 +2269,8 @@ def direct(models: list[dict], saved: dict, args) -> int:
             settings[key] = value
     apply_set(settings, args.set or [])
     settings["threads"] = max(1, min(os.cpu_count() or 16, int(settings["threads"])))
+    if model_is_sycl(model):
+        settings["threads"] = _sycl_pool_workers(settings["threads"])
     settings["port"] = max(8000, min(9000, int(settings["port"])))
     settings["ctx"] = max(1024, min(ctx_cap(model or {}), int(settings["ctx"])))
     settings["max"] = max(0, min(ctx_cap(model or {}), int(settings["max"])))
