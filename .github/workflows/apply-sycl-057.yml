@@ -1,0 +1,71 @@
+name: Apply the Intel (SYCL) performance tweaks (0.5.7)
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the patch
+        run: |
+          set -e
+          cat > /tmp/p.b64 <<'EOF'
+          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
+          EOF
+          tr -d ' \n' < /tmp/p.b64 | base64 -d | gunzip > /tmp/p.patch
+          echo "22795038bc169ba0820062c4a1d4c1e627acfff51d5eaaa0c0b43ff1d1b84042  /tmp/p.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/p.patch
+          python3 -m py_compile fissure.py fissure_core.py fissure_ui.py packaging/build.py
+          git config user.name "wanglanglong"
+          git config user.email "wanglanglong@users.noreply.github.com"
+          git add fissure.py README.md packaging/variants.json
+          git commit -m "Limit the SYCL expert pool to physical cores and show each model's own size (0.5.7)" -m "On the Intel (SYCL) engine the thread row is capped at the CPU's physical cores: PolyStrata's Arc notes measure 32 pool workers on a 16-core CPU 13% slower than 14, and a saved 12-thread count on a 6-core CPU oversubscribes the pool that feeds the card. Each model row now sizes its own GGUF (or its whole split set) instead of the folder total, so a quant that fits the card's VRAM is easy to tell from one that streams its experts over PCIe." -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push
