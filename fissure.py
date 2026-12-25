@@ -97,7 +97,7 @@ ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.7"
+VERSION = "0.5.8"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -844,9 +844,10 @@ def _folder_models(installed: list[dict]) -> list[dict]:
             if not tokenizer:
                 note = ""
             arch = str(base.get("arch") or "") or _gguf_arch(path)
+            own_arch = _gguf_arch(path)
             if sycl:
                 # the SYCL engine reads the GGUF through --native, and only the
-                # card's tuning flags are copied: --pack, --mtp, --ple-gguf and
+                # card's tuning flags are copied: --pack, --ple-gguf and
                 # --expert-profile name the base model's own files.
                 model_arg = container if container_engine else str(path)
                 engine_args_list = ["--native", model_arg, "--max-context", str(ctx)]
@@ -858,6 +859,14 @@ def _folder_models(installed: list[dict]) -> list[dict]:
                 for flag in ("--stream-experts", "--no-prefill-borrow"):
                     if flag in base_args:
                         engine_args_list.append(flag)
+                # the draft layer (--mtp) was built from the base model's own
+                # weights: right for another quant of the same architecture
+                # (drafting is what takes an Arc A770 from about 15 to 40+
+                # tok/s), wrong for another family
+                base_arch = str(base.get("arch") or "")
+                mtp = _flag(base_args, "--mtp")
+                if mtp and base_arch and own_arch and own_arch == base_arch:
+                    engine_args_list += ["--mtp", mtp]
             else:
                 engine_args_list = ["--model", str(path), "--max-context", str(ctx),
                                     "--threads", str(threads)]
@@ -1504,6 +1513,17 @@ def load_saved() -> dict:
 
 def defaults(model: dict, saved: dict) -> dict:
     """The rows' starting values: the model's own tuning, then what was saved."""
+    sycl_model = model_is_sycl(model)
+    # Tuning belongs to the engine that saved it. A config saved before 0.5.8
+    # carries no `engine` and belongs to the CUDA/HIP engines. A SYCL model
+    # ignores the context, window, swaps, prefill, KV state, KV format and
+    # threads saved by CUDA/HIP: those are another card's numbers. A
+    # 1,048,576-token context saved on a 16 GB card is 14 GB of KV cache, which
+    # on the Intel engine can leave almost no VRAM for the expert cache (the
+    # setup config's own 8K-32K is the start).
+    keep_saved = str(saved.get("engine") or "gpu") == ("sycl" if sycl_model else "gpu")
+    tuning_keys = {"ctx", "threads", "window", "lookup", "swaps", "vram_reserve",
+                   "ram_experts", "prompt_batch", "prompt_cache"}
     out = {
         "ctx": int(model.get("ctx") or 65536),
         "max": 32768,
@@ -1537,16 +1557,20 @@ def defaults(model: dict, saved: dict) -> dict:
                       ("vram_reserve", int), ("ram_experts", int),
                       ("prompt_batch", int), ("prompt_cache", int)):
         value = saved.get(key)
+        if key in tuning_keys and not keep_saved:
+            continue
         if isinstance(value, kind) and not isinstance(value, bool):
             out[key] = int(value) if kind is int else float(value)
     for key in ("yolo", "lazy", "monitor", "strict", "offline", "kv_whole", "gpu_experts"):
+        if key in ("kv_whole", "gpu_experts") and not keep_saved:
+            continue
         if isinstance(saved.get(key), bool):
             out[key] = saved[key]
     if saved.get("session") in SESSION_CHOICES:
         out["session"] = saved["session"]
     if saved.get("harness") in me.HARNESSES:
         out["harness"] = saved["harness"]
-    if saved.get("kv") in kv_choices(model):
+    if keep_saved and saved.get("kv") in kv_choices(model):
         out["kv"] = saved["kv"]
     if isinstance(saved.get("dir"), str):
         out["dir"] = saved["dir"]
@@ -2083,7 +2107,8 @@ class UI:
         self.launch(ask=question)
 
     def save(self) -> None:
-        data = {"model": self.model["name"], **self.s}
+        data = {"model": self.model["name"],
+                "engine": "sycl" if model_is_sycl(self.model) else "gpu", **self.s}
         try:
             CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
             CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n")
