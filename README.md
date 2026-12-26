@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.8 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.9 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.8_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.9_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.8-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.9-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.
@@ -274,7 +274,12 @@ cache on a 16 GB card. Its starting point is the model's own setup config (on
 a 16 GB Arc, a context of 8K-32K, `--spec 4`, int8 KV, whole-window KV). A
 folder GGUF of the same architecture as the installed model also gets its
 `--mtp` draft layer, which is what makes speculative decoding possible on the
-Intel engine. Building the
+Intel engine. A folder GGUF of another architecture (Inkling 2 Mini's
+`inkling2_loop`, for example) is skipped with a note: the `strata` Intel engine
+runs only the installed Qwen family. The context row is capped at 32K (or the
+installed config's own `--max-context`, when that is larger), so a saved 1M or
+512K value cannot grow whole-window int8 KV past what a 16 GB card holds.
+Building the
 engine is still PolyStrata's job (`docs/INTEL_ARC.md`); on Linux the
 `fissure-intel-sycl` package's `install.sh` builds the `strata-sycl-dev` image
 and the engine with Docker first when they are missing, then runs

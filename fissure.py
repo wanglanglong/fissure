@@ -97,7 +97,7 @@ ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.8"
+VERSION = "0.5.9"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -406,7 +406,13 @@ def ctx_info(model: dict) -> tuple[int, float]:
 
 
 def ctx_cap(model: dict) -> int:
-    return ctx_info(model)[0]
+    cap = ctx_info(model)[0]
+    if model_is_sycl(model):
+        # whole-window KV for a 512K context does not fit a 16 GB Arc: do not
+        # let a saved number grow past 32K (the installed config's own value,
+        # if larger, stays the ceiling)
+        cap = min(cap, max(SYCL_CTX_CEILING, int(model.get("ctx") or 0)))
+    return cap
 
 
 def ctx_choices(model: dict) -> list[int]:
@@ -437,6 +443,7 @@ def ctx_note(model: dict, ctx: int, kv: str) -> str:
 # checkout that holds the wrapper. A ready-made SYCL engine package (the
 # Terminal's `component:strata-engine`) runs on the host and needs no mapping.
 SYCL_MOUNT = "/work"
+SYCL_CTX_CEILING = 32768
 
 
 def _sycl_wrappers() -> list[Path]:
@@ -812,6 +819,13 @@ def _folder_models(installed: list[dict]) -> list[dict]:
     # invisible path. A ready-made SYCL engine package runs on the host and
     # takes host paths, like the other backends.
     sycl = is_sycl_config(base)
+    sycl_archs: set[str] = set()
+    if sycl:
+        for entry in installed:
+            if model_is_sycl(entry) and str(entry.get("arch") or "").strip():
+                sycl_archs.add(str(entry["arch"]).strip().lower())
+        if str(base.get("arch") or "").strip():
+            sycl_archs.add(str(base["arch"]).strip().lower())
     tune = _tuning(base_args, sycl)
     container_engine = sycl and Path(str(base.get("exe") or "")).name.startswith("strata-sycl")
     mount = sycl_root(base) or ROOT
@@ -843,8 +857,16 @@ def _folder_models(installed: list[dict]) -> list[dict]:
             tokenizer, note = _tokenizer_for(path, tokenizer_fallback)
             if not tokenizer:
                 note = ""
-            arch = str(base.get("arch") or "") or _gguf_arch(path)
             own_arch = _gguf_arch(path)
+            if sycl and own_arch and sycl_archs and own_arch.lower() not in sycl_archs:
+                # the Intel engine refuses another architecture at load (an
+                # Inkling 2 Mini file stops with a long engine traceback):
+                # skip it here with one line that says why
+                print("  " + me.c(me.DIM, f"{path.name}: {own_arch} is not an architecture "
+                      f"the Intel (SYCL) engine runs"
+                      f" ({', '.join(sorted(sycl_archs))}): skipped"), file=sys.stderr)
+                continue
+            arch = own_arch or str(base.get("arch") or "")
             if sycl:
                 # the SYCL engine reads the GGUF through --native, and only the
                 # card's tuning flags are copied: --pack, --ple-gguf and
