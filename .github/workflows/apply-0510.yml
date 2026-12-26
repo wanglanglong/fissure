@@ -1,0 +1,60 @@
+name: apply-0510
+on:
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply 0.5.10 patch
+        run: |
+          cat > /tmp/f.b64 <<'B64'
+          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
+          B64
+          tr -d '\n' < /tmp/f.b64 | base64 -d | gzip -dc > /tmp/f.patch
+          git apply --whitespace=nowarn /tmp/f.patch
+          git config user.name "wanglanglong"
+          git config user.email "wanglanglong@users.noreply.github.com"
+          git add -A
+          git commit -m "Release Fissure 0.5.10: Arc A770 speed switches for the Intel engine, window 5" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push
