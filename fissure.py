@@ -97,7 +97,7 @@ ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.9"
+VERSION = "0.5.10"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -191,7 +191,7 @@ PROMPT_CACHE_CHOICES = [0, 2, 4, 6, 8]
 # are int8 and k8v4 (q8_0 is not one), its draft window stops at 8 tokens, and
 # it reads prompts in --prefill chunks, not the CUDA engine's --prompt-batch.
 SYCL_KV_CHOICES = ["int8", "q4_0", "k8v4", "fp16"]
-SYCL_WINDOW_CHOICES = [1, 2, 4, 6, 8]
+SYCL_WINDOW_CHOICES = [1, 2, 4, 5, 6, 8]
 SYCL_SWAP_CHOICES = [0, 16, 64, 96, 128]
 SYCL_PREFILL_CHOICES = [1024, 2048, 4096, 8192]
 BOOL_FIELDS = {
@@ -444,6 +444,31 @@ def ctx_note(model: dict, ctx: int, kv: str) -> str:
 # Terminal's `component:strata-engine`) runs on the host and needs no mapping.
 SYCL_MOUNT = "/work"
 SYCL_CTX_CEILING = 32768
+# Arc A770 speed switches for the Intel engine. Measured on an A770 16 GB
+# (xe), Qwen4-35B-A3B (Strata issues #11647, #10207, #11243):
+# STRATA_GR_FUSED=1 adds 5-7%; with STRATA_VERIFY_QDEDUP=1,
+# STRATA_FUSE_HEAD_GR=1 and STRATA_MTP_SHARED_BRANCH=0 another 3-4%;
+# STRATA_VERIFY_STEPPED=1 is the stepped verify path; STRATA_A770_GDN16=1 is
+# ignored until the engine build has the A770 SIMD16 GDN patch. A switch the
+# engine does not know is ignored, and one the user names is left alone.
+SYCL_A770_ENV = {
+    "STRATA_GR_FUSED": "1",
+    "STRATA_VERIFY_QDEDUP": "1",
+    "STRATA_FUSE_HEAD_GR": "1",
+    "STRATA_MTP_SHARED_BRANCH": "0",
+    "STRATA_VERIFY_STEPPED": "1",
+    "STRATA_A770_GDN16": "1",
+}
+
+
+def sycl_speed_env(config_env: dict | None = None) -> dict[str, str]:
+    """The Arc A770 speed switches that the user has not set already.
+
+    A switch named by the environment or by the config's own `env` block is
+    left alone, so `STRATA_GR_FUSED=0` turns it off.
+    """
+    named = set(os.environ) | set(config_env or {})
+    return {name: value for name, value in SYCL_A770_ENV.items() if name not in named}
 
 
 def _sycl_wrappers() -> list[Path]:
@@ -1069,6 +1094,12 @@ def derived_config(model: dict, settings: dict) -> Path:
     # container spelling, so the config it is handed names the host folder.
     if isinstance(cfg.get("tokenizer"), str) and cfg["tokenizer"].startswith(SYCL_MOUNT + "/"):
         cfg["tokenizer"] = str(sycl_host_path(cfg["tokenizer"], cfg, default_root=ROOT))
+    if is_sycl_config(cfg):
+        env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+        extra = sycl_speed_env(env)
+        if extra:
+            env.update(extra)
+            cfg["env"] = env
     folder = STATE / "configs"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / model["slug"]
@@ -1233,6 +1264,9 @@ def start_engine(model: dict, settings: dict) -> subprocess.Popen:
     active = effective_backend(model)
     env = dict(os.environ, **{name: str(ROOT) for name in HOME_ENV},
                **(BACKENDS[active]["env"] if active in BACKENDS else {}))
+    if active == "sycl":
+        for name, value in SYCL_A770_ENV.items():
+            env.setdefault(name, value)
     log = log_path(model, settings)
     log.parent.mkdir(parents=True, exist_ok=True)
     fh = log.open("ab")
