@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.12 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.13 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.12_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.13_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.12-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.13-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.
@@ -279,7 +279,7 @@ table that `--spec` and the expert cache need). The Intel engine also needs a
 native pack: a folder with `native_experts.txt`. Without one it reads the
 folder as the old Q2_0 pack and stops with "this CPU cannot run the expert
 kernel" on a CPU without AVX-512. When the config has no `--pack`, or the
-folder lacks that file, 0.5.12 builds a native pack from the model's own GGUF
+folder lacks that file, 0.5.13 builds a native pack from the model's own GGUF
 with the engine's `terminal/tools/iq_pack.py` before the start (one time, a
 few minutes; Qwen4exp and Unsloth UD files get `--compat-bf16`), writes `--pack`
 into the config, and uses the pack's tokenizer when it built one. When the
@@ -288,27 +288,27 @@ pack tool is missing it stops and prints the command to run by hand. A folder GG
 runs only the installed Qwen family. The context row is capped at 32K (or the
 installed config's own `--max-context`, when that is larger), so a saved 1M or
 512K value cannot grow whole-window int8 KV past what a 16 GB card holds. For
-Qwen4 on SYCL, when the config's `--expert-profile` is missing or still the
-stock uniform 40 x 256 profile, 0.5.12 points it at the bundled calibrated
-`terminal/data/qwen4_strp_ranks.bin` (PolyStrata's A770 report #11100 measured
-59.98 -> 62.92 tok/s decode with it); a custom, learned or already-calibrated
-profile is kept, and `STRATA_QWEN4_STRP_PROFILE=0` (also off / false / no)
-turns it off. With `--mtp`, Qwen4exp configs also get the official Intel pair
-`--mtp-q4 proj --mtp-hnorm stream` when the host engine's `--help` lists both
-flags. An Intel start also sets the Arc A770 speed switches that the engine
+Qwen4 on SYCL, three more A770 options are opt-in since 0.5.13 (they were
+defaults in 0.5.12, and one A770 run dropped from 26 to 16.5 tok/s): set
+`FISSURE_QWEN4_PROFILE=1` to point a missing or stock uniform 40 x 256
+`--expert-profile` at the bundled calibrated `terminal/data/qwen4_strp_ranks.bin`
+(PolyStrata's A770 report #11100 measured 59.98 -> 62.92 tok/s decode with it;
+custom profiles stay untouched, and `STRATA_QWEN4_STRP_PROFILE=0` turns it off);
+set `FISSURE_QWEN4_MTP=1` to add the official Intel pair
+`--mtp-q4 proj --mtp-hnorm stream` to Qwen4exp configs with `--mtp` when the
+host engine's `--help` lists both flags; and name `STRATA_A770_Q4K=1` and/or
+`STRATA_SYCL_A770_FAST=1` in your environment to try those switches.
+An Intel start also sets the proven Arc A770 speed switches that the engine
 already reads, unless your environment or the config's `env` block names them:
 `STRATA_GR_FUSED=1`, `STRATA_VERIFY_QDEDUP=1`, `STRATA_FUSE_HEAD_GR=1`,
-`STRATA_MTP_SHARED_BRANCH=0`, `STRATA_VERIFY_STEPPED=1`,
-`STRATA_A770_GDN16=1`, `STRATA_A770_Q4K=1` and `STRATA_SYCL_A770_FAST=1`
-(GDN16 is ignored until the build has its A770 SIMD16 GDN patch; Q4K selects
-the Alchemist SIMD16 kernels for Q4_K/Q5_K/Q6_K/IQ4_XS experts, which includes
-UD-IQ3_S's Q4_K and IQ4_XS layers; SYCL_A770_FAST is the A770 fast router and
-paired 64-bit mapped payload transfers). PolyStrata's A770 reports measure
-+5-7% from `STRATA_GR_FUSED=1` and another 3-4% from the next three switches;
-`STRATA_GR_FUSED=1` changes the summation order, so its output is not
-bit-identical. Set a switch to 0 in your environment to turn it off. The window
-row also offers 3 and 5: `--spec 5` is the text setting in those A770 reports,
-and `--spec 8` was faster for structured output.
+`STRATA_MTP_SHARED_BRANCH=0`, `STRATA_VERIFY_STEPPED=1` and
+`STRATA_A770_GDN16=1` (the last is ignored until the build has its A770 SIMD16
+GDN patch). PolyStrata's A770 reports measure +5-7% from `STRATA_GR_FUSED=1`
+and another 3-4% from the next three switches; `STRATA_GR_FUSED=1` changes the
+summation order, so its output is not bit-identical. Set a switch to 0 in your
+environment to turn it off. The window row also offers 3 and 5: `--spec 5` is
+the text setting in those A770 reports, and `--spec 8` was faster for
+structured output.
 Building the
 engine is still PolyStrata's job (`docs/INTEL_ARC.md`); on Linux the
 `fissure-intel-sycl` package's `install.sh` builds the `strata-sycl-dev` image

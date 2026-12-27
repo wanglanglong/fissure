@@ -100,7 +100,7 @@ ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.12"
+VERSION = "0.5.13"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -452,11 +452,10 @@ SYCL_CTX_CEILING = 32768
 # STRATA_GR_FUSED=1 adds 5-7%; with STRATA_VERIFY_QDEDUP=1,
 # STRATA_FUSE_HEAD_GR=1 and STRATA_MTP_SHARED_BRANCH=0 another 3-4%;
 # STRATA_VERIFY_STEPPED=1 is the stepped verify path; STRATA_A770_GDN16=1 is
-# ignored until the engine build has the A770 SIMD16 GDN patch.
-# STRATA_A770_Q4K=1 selects the Alchemist SIMD16 multi-entry kernels for
-# Q4_K/Q5_K/Q6_K/IQ4_XS experts (#10208; Qwen4 UD-IQ3_S experts include both
-# Q4_K and IQ4_XS); STRATA_SYCL_A770_FAST=1 is the A770 fast router and paired
-# 64-bit mapped payload transfers (#1710, listed for A770 testing in #9868).
+# ignored until the engine build has the A770 SIMD16 GDN patch. 0.5.12 also
+# defaulted STRATA_A770_Q4K=1 and STRATA_SYCL_A770_FAST=1, and one test on an
+# Arc A770 dropped from 26 to 16.5 tok/s; both are opt-in now (name them in
+# your environment or the config's `env` block to try them).
 # A switch the engine does not know is ignored, and one the user names is left alone.
 SYCL_A770_ENV = {
     "STRATA_GR_FUSED": "1",
@@ -465,8 +464,6 @@ SYCL_A770_ENV = {
     "STRATA_MTP_SHARED_BRANCH": "0",
     "STRATA_VERIFY_STEPPED": "1",
     "STRATA_A770_GDN16": "1",
-    "STRATA_A770_Q4K": "1",
-    "STRATA_SYCL_A770_FAST": "1",
 }
 
 
@@ -644,17 +641,27 @@ def ensure_pack(model: dict) -> Path | None:
 # 59.98 -> 62.92 tok/s decode (+4.9%) with it on SYCL; existing installs keep
 # the stock uniform file. It is used only when the config's profile is missing
 # or is still that uniform file; a custom, learned or already-calibrated
-# profile is kept. STRATA_QWEN4_STRP_PROFILE=0 (also off / false / no) turns
-# it off.
+# profile is kept. It is opt-in since 0.5.13: set FISSURE_QWEN4_PROFILE=1.
+# STRATA_QWEN4_STRP_PROFILE=0 (also off / false / no) still turns it off.
 QWEN4_PROFILE_FILE = TERMINAL / "data" / "qwen4_strp_ranks.bin"
 QWEN4_STOCK_PROFILE_SHA = "2d2b771dcf90d3a9d56b0ebb4180717eade94adbf4392308dfe90782040a292c"
 STRP_OFF = ("0", "off", "false", "no")
 # Official Intel Qwen4 MTP flags (Strata commit acb0614,
 # terminal/strata_control/qwen4_family.py SYCL_GGUF_MTP_ARGS): 4-bit draft
 # projections and a per-stream draft norm. Added only when the engine's
-# --help lists both flags.
+# --help lists both flags and the user sets FISSURE_QWEN4_MTP=1 (opt-in since
+# 0.5.13: one A770 run dropped from 26 to 16.5 tok/s with the 0.5.12 defaults).
 SYCL_QWEN4_MTP_ARGS = (("--mtp-q4", "proj"), ("--mtp-hnorm", "stream"))
 _SYCL_HELP_CACHE: dict[str, str] = {}
+
+
+def _env_flag(name: str, config_env: dict | None = None) -> bool:
+    """True when the shell environment or the config's `env` block sets a switch to 1/on/true/yes."""
+    for source in (os.environ, config_env if isinstance(config_env, dict) else {}):
+        value = str(source.get(name, "")).strip().lower()
+        if value in ("1", "on", "true", "yes"):
+            return True
+    return False
 
 
 def _qwen4_calibrated_profile() -> Path | None:
@@ -699,6 +706,8 @@ def plan_qwen4_profile(model: dict) -> Path | None:
         return None
     cfg = model["config"]
     env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+    if not _env_flag("FISSURE_QWEN4_PROFILE", env):
+        return None
     for source in (env, os.environ):
         if str(source.get("STRATA_QWEN4_STRP_PROFILE", "")).strip().lower() in STRP_OFF:
             return None
@@ -757,6 +766,8 @@ def plan_qwen4_mtp(model: dict) -> None:
     if str(model.get("arch") or "").lower() != "qwen4exp":
         return
     cfg = model["config"]
+    if not _env_flag("FISSURE_QWEN4_MTP", cfg.get("env")):
+        return
     args = [str(a) for a in cfg.get("args") or []]
     if "--mtp" not in args:
         return
@@ -1181,10 +1192,11 @@ def _folder_models(installed: list[dict]) -> list[dict]:
                 mtp = _flag(base_args, "--mtp")
                 if mtp and base_arch and own_arch and own_arch == base_arch:
                     engine_args_list += ["--mtp", mtp]
-                    for flag in ("--mtp-q4", "--mtp-hnorm"):
-                        value = _flag(base_args, flag)
-                        if value is not None:
-                            engine_args_list += [flag, value]
+                    if _env_flag("FISSURE_QWEN4_MTP", base.get("env")):
+                        for flag in ("--mtp-q4", "--mtp-hnorm"):
+                            value = _flag(base_args, flag)
+                            if value is not None:
+                                engine_args_list += [flag, value]
             else:
                 engine_args_list = ["--model", str(path), "--max-context", str(ctx),
                                     "--threads", str(threads)]
