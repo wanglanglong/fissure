@@ -52,11 +52,13 @@ before pi starts, and hands it to fissure's chat as `--max`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -98,7 +100,7 @@ ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.11"
+VERSION = "0.5.12"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -192,7 +194,7 @@ PROMPT_CACHE_CHOICES = [0, 2, 4, 6, 8]
 # are int8 and k8v4 (q8_0 is not one), its draft window stops at 8 tokens, and
 # it reads prompts in --prefill chunks, not the CUDA engine's --prompt-batch.
 SYCL_KV_CHOICES = ["int8", "q4_0", "k8v4", "fp16"]
-SYCL_WINDOW_CHOICES = [1, 2, 4, 5, 6, 8]
+SYCL_WINDOW_CHOICES = [1, 2, 3, 4, 5, 6, 8]
 SYCL_SWAP_CHOICES = [0, 16, 64, 96, 128]
 SYCL_PREFILL_CHOICES = [1024, 2048, 4096, 8192]
 BOOL_FIELDS = {
@@ -450,8 +452,12 @@ SYCL_CTX_CEILING = 32768
 # STRATA_GR_FUSED=1 adds 5-7%; with STRATA_VERIFY_QDEDUP=1,
 # STRATA_FUSE_HEAD_GR=1 and STRATA_MTP_SHARED_BRANCH=0 another 3-4%;
 # STRATA_VERIFY_STEPPED=1 is the stepped verify path; STRATA_A770_GDN16=1 is
-# ignored until the engine build has the A770 SIMD16 GDN patch. A switch the
-# engine does not know is ignored, and one the user names is left alone.
+# ignored until the engine build has the A770 SIMD16 GDN patch.
+# STRATA_A770_Q4K=1 selects the Alchemist SIMD16 multi-entry kernels for
+# Q4_K/Q5_K/Q6_K/IQ4_XS experts (#10208; Qwen4 UD-IQ3_S experts include both
+# Q4_K and IQ4_XS); STRATA_SYCL_A770_FAST=1 is the A770 fast router and paired
+# 64-bit mapped payload transfers (#1710, listed for A770 testing in #9868).
+# A switch the engine does not know is ignored, and one the user names is left alone.
 SYCL_A770_ENV = {
     "STRATA_GR_FUSED": "1",
     "STRATA_VERIFY_QDEDUP": "1",
@@ -459,6 +465,8 @@ SYCL_A770_ENV = {
     "STRATA_MTP_SHARED_BRANCH": "0",
     "STRATA_VERIFY_STEPPED": "1",
     "STRATA_A770_GDN16": "1",
+    "STRATA_A770_Q4K": "1",
+    "STRATA_SYCL_A770_FAST": "1",
 }
 
 
@@ -629,6 +637,144 @@ def ensure_pack(model: dict) -> Path | None:
         cfg["tokenizer"] = _sycl_engine_spelling(host / "tokenizer", cfg)
         model["tokenizer_note"] = ""
     return host
+
+
+# Qwen4's bundled calibrated expert profile (hot-expert rank order for the
+# 40 x 256 expert geometry). PolyStrata's Arc A770 report (#11100) measured
+# 59.98 -> 62.92 tok/s decode (+4.9%) with it on SYCL; existing installs keep
+# the stock uniform file. It is used only when the config's profile is missing
+# or is still that uniform file; a custom, learned or already-calibrated
+# profile is kept. STRATA_QWEN4_STRP_PROFILE=0 (also off / false / no) turns
+# it off.
+QWEN4_PROFILE_FILE = TERMINAL / "data" / "qwen4_strp_ranks.bin"
+QWEN4_STOCK_PROFILE_SHA = "2d2b771dcf90d3a9d56b0ebb4180717eade94adbf4392308dfe90782040a292c"
+STRP_OFF = ("0", "off", "false", "no")
+# Official Intel Qwen4 MTP flags (Strata commit acb0614,
+# terminal/strata_control/qwen4_family.py SYCL_GGUF_MTP_ARGS): 4-bit draft
+# projections and a per-stream draft norm. Added only when the engine's
+# --help lists both flags.
+SYCL_QWEN4_MTP_ARGS = (("--mtp-q4", "proj"), ("--mtp-hnorm", "stream"))
+_SYCL_HELP_CACHE: dict[str, str] = {}
+
+
+def _qwen4_calibrated_profile() -> Path | None:
+    """The bundled calibrated Qwen4 STRP v1 profile, or None if absent or invalid."""
+    try:
+        raw = QWEN4_PROFILE_FILE.read_bytes()
+    except OSError:
+        return None
+    if len(raw) != 24 + 40 * 256 * 8 or raw[:4] != b"STRP":
+        return None
+    try:
+        magic, ver, layers, experts, slots, ranked = struct.unpack_from("<4s5I", raw, 0)
+    except struct.error:
+        return None
+    if (magic, ver, layers, experts, slots, ranked) != (b"STRP", 1, 40, 256, 10240, 10240):
+        return None
+    return QWEN4_PROFILE_FILE
+
+
+def _profile_sha(path: Path) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 16), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def plan_qwen4_profile(model: dict) -> Path | None:
+    """Point a Qwen4 SYCL config at the calibrated expert profile when it has only the stock one."""
+    if not model_is_sycl(model):
+        return None
+    arch = str(model.get("arch") or "").lower()
+    if not arch:
+        try:
+            arch = str(_gguf_arch(Path(model["path"])) or "").lower()
+        except (KeyError, TypeError, OSError):
+            arch = ""
+    if arch != "qwen4exp":
+        return None
+    cfg = model["config"]
+    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+    for source in (env, os.environ):
+        if str(source.get("STRATA_QWEN4_STRP_PROFILE", "")).strip().lower() in STRP_OFF:
+            return None
+    calibrated = _qwen4_calibrated_profile()
+    if calibrated is None:
+        return None
+    args = [str(a) for a in cfg.get("args") or []]
+    current = _flag(args, "--expert-profile")
+    if current:
+        host = sycl_host_path(current, cfg, default_root=ROOT)
+        if host.is_file() and _profile_sha(host) != QWEN4_STOCK_PROFILE_SHA:
+            return None
+    cfg["args"] = _set_flag(args, "--expert-profile", _sycl_engine_spelling(calibrated, cfg))
+    return calibrated
+
+
+def _sycl_engine_help(cfg: dict) -> str:
+    """The host engine's --help text (cached), or "" when it cannot be run here."""
+    if _sycl_container_engine(cfg):
+        return ""
+    exe = str(cfg.get("exe") or "")
+    if not exe or exe.startswith("component:"):
+        return ""
+    path = Path(exe)
+    try:
+        st = path.stat()
+    except OSError:
+        return ""
+    if not path.is_file():
+        return ""
+    key = f"{path}:{st.st_mtime_ns}:{st.st_size}"
+    if key in _SYCL_HELP_CACHE:
+        return _SYCL_HELP_CACHE[key]
+    env = dict(os.environ)
+    libs = [str(x) for x in (cfg.get("lib_dirs") or []) if x]
+    if libs:
+        old = env.get("LD_LIBRARY_PATH")
+        env["LD_LIBRARY_PATH"] = ":".join(libs + ([old] if old else []))
+    if isinstance(cfg.get("env"), dict):
+        for name, value in cfg["env"].items():
+            env.setdefault(str(name), str(value))
+    try:
+        run = subprocess.run([str(path), "--help"], capture_output=True, text=True,
+                             timeout=8, env=env)
+        text = (run.stdout or "") + "\n" + (run.stderr or "")
+    except (OSError, subprocess.SubprocessError):
+        text = ""
+    _SYCL_HELP_CACHE[key] = text
+    return text
+
+
+def plan_qwen4_mtp(model: dict) -> None:
+    """Add the official Intel Qwen4 MTP flags when the engine's --help knows both."""
+    if not model_is_sycl(model):
+        return
+    if str(model.get("arch") or "").lower() != "qwen4exp":
+        return
+    cfg = model["config"]
+    args = [str(a) for a in cfg.get("args") or []]
+    if "--mtp" not in args:
+        return
+    missing = [(flag, value) for flag, value in SYCL_QWEN4_MTP_ARGS if flag not in args]
+    if not missing:
+        return
+    help_text = _sycl_engine_help(cfg)
+    if not help_text or any(flag not in help_text for flag, _ in SYCL_QWEN4_MTP_ARGS):
+        return
+    args += [part for flag, value in missing for part in (flag, value)]
+    cfg["args"] = args
+
+
+def prepare_sycl(model: dict) -> None:
+    """Set every SYCL flag that needs no build: pack path, Qwen4 profile, MTP flags."""
+    plan_pack(model)
+    plan_qwen4_profile(model)
+    plan_qwen4_mtp(model)
 
 
 def _cpu_physical_cores() -> int:
@@ -1035,6 +1181,10 @@ def _folder_models(installed: list[dict]) -> list[dict]:
                 mtp = _flag(base_args, "--mtp")
                 if mtp and base_arch and own_arch and own_arch == base_arch:
                     engine_args_list += ["--mtp", mtp]
+                    for flag in ("--mtp-q4", "--mtp-hnorm"):
+                        value = _flag(base_args, flag)
+                        if value is not None:
+                            engine_args_list += [flag, value]
             else:
                 engine_args_list = ["--model", str(path), "--max-context", str(ctx),
                                     "--threads", str(threads)]
@@ -1528,6 +1678,7 @@ def run_session(model: dict, settings: dict, attach_to: str | None = None,
             _card(model, shown, base, engine=str(live.get("model") or "another engine"))
         else:
             shown = dict(settings)
+            prepare_sycl(model)             # calibration, MTP flags, pack path (no build)
             ensure_pack(model)              # native pack for the Intel engine (built once)
             ensure_tokenizer(model)         # before the card: a repair changes what it says
             _card(model, shown, base)
@@ -2258,7 +2409,7 @@ class UI:
             for color, line in zip(me.FISSURE_ART_COLORS, me.FISSURE_ART):
                 print("  " + me.c(color, line))
             print()
-            plan_pack(self.model)
+            prepare_sycl(self.model)
             print("  " + me.c(me.DIM, "config  ") + str(derived_config(self.model, self.s)))
             print("  " + me.c(me.DIM, "engine  ") + " ".join(
                 shlex.quote(a) for a in engine_args(self.model, self.s)))
@@ -2481,7 +2632,7 @@ def direct(models: list[dict], saved: dict, args) -> int:
     if args.dry_run:
         if model is None:
             raise SystemExit("fissure: --dry-run needs an installed model")
-        plan_pack(model)
+        prepare_sycl(model)
         print(json.dumps({"model": model["name"], "backend": backend_name(),
                           "settings": settings,
                           "config": str(derived_config(model, settings)),
