@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.14 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.15 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.14_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.15_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.14-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.15-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.
@@ -340,6 +340,30 @@ Then `fissure --list` lists it; `fissure --model bitcos --session chat`
 starts it and opens the chat. `fissure --model bitcos --dry-run` prints the
 command. An already running server can be joined with
 `fissure --attach http://127.0.0.1:8089 --session chat`.
+
+### A small runner: `bitcos`
+
+`bitcos` is a standalone runner for just this model. It needs no engine
+install and no menu. It finds `~/models/qwen4-bitcos` (or `$BITCOS_DIR`),
+starts the folder's own server, waits for `/health`, and opens a simple chat.
+The package installs it beside `fissure`:
+
+```sh
+bitcos                               # chat, 8K context, port 8089
+bitcos --ask "hello"                 # one answer, then stop
+bitcos --ctx 32768 --no-engram       # 32K context, skip the CPU Engram
+bitcos --no-mtp                      # disable MTP speculative decoding
+bitcos --thinking high               # turn reasoning on
+bitcos --serve                       # leave the OpenAI API up until Ctrl+C
+bitcos --attach http://127.0.0.1:8089 --ask "hi"
+bitcos --dry-run                     # print the server command
+```
+
+It runs `runtime/qwen4_server.py` with `--release-dir`, `--gpu-index`,
+`--max-seq-len`, `--port`, and the optional `--no-engram`, `--no-mtp` and
+`--max-think-tokens` flags. The Python is `--python`, `$BITCOS_PYTHON`, the
+folder's `.venv`, a sibling `qwen4-bitcos-venv`, then `python3`. In the chat,
+`/reset` clears the conversation and `/exit` quits and stops the server.
 
 ## Harnesses
 

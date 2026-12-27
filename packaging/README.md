@@ -72,17 +72,20 @@ directly; the setup already put the card's libraries on the path.
 
 ```
 usr/bin/fissure                    shim: finds the library, exports the backend file
+usr/bin/bitcos                     shim: small runner for the Bitcos Qwen4 model
 usr/bin/fissure-uninstall          removes this install again
 usr/lib/fissure/fissure.py       the launcher
 usr/lib/fissure/fissure_ui.py    the model list, terminal reader and the chat behind --url
 usr/lib/fissure/fissure_core.py  colours, the star field, the chat behind --url
+usr/lib/fissure/bitcos.py        the standalone Bitcos Qwen4 runner
 usr/lib/fissure/models/            where the .gguf files go
 usr/share/fissure/backend.json     which backend and engine this package starts
 usr/share/doc/fissure/             the README, and BACKEND.md for this variant
 ```
 
-Three standard-library files, no dependencies beyond `python3` (3.9+). The
-engine is not among them.
+Fissure is three standard-library files and `bitcos.py` is a fourth: a small
+runner for the Bitcos Qwen4 model alone. They need nothing beyond `python3`
+(3.9+). The engine is not among them.
 
 ## Build
 

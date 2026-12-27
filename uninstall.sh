@@ -336,7 +336,7 @@ if [ "$yes" != 1 ] && [ "$dry" != 1 ]; then
 		exit 1
 	fi
 	say "this removes fissure from $prefix:"
-	say "  $prefix/bin/fissure  $prefix/bin/fissure-uninstall"
+	say "  $prefix/bin/fissure  $prefix/bin/bitcos  $prefix/bin/fissure-uninstall"
 	say "  $prefix/lib/fissure  $prefix/share/fissure  $prefix/share/doc/fissure"
 	[ "$purge" = 1 ] && say "  and your settings, logs and chat history (--purge)"
 	printf 'continue? [y/N] '
@@ -373,6 +373,7 @@ if [ "$model_move_failed" = 1 ]; then
 fi
 
 drop_file "$prefix/bin/fissure"
+drop_file "$prefix/bin/bitcos"
 drop_file "$prefix/bin/fissure-uninstall"
 drop_tree "$lib"
 drop_tree "$prefix/share/fissure"
