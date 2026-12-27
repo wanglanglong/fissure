@@ -100,7 +100,7 @@ ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.13"
+VERSION = "0.5.14"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -205,6 +205,8 @@ BOOL_FIELDS = {
     "offline": "offline",
     "kv whole": "kv_whole",
     "gpu experts": "gpu_experts",
+    "engram": "engram",
+    "mtp": "mtp",
 }
 BARE_FLAGS = {"--kv-whole", "--no-gpu-experts", "--kv-grow", "--no-kv-grow"}
 SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
@@ -361,6 +363,111 @@ def models_dir() -> Path:
     return MODELS
 
 
+# ------------------------------------------------------ external runtime
+# Qwen4-35B-Bitcos-Ternary-Hybrid-Uncensored ships its own Python/OpenCL
+# server (`runtime/qwen4_server.py`) and weights. The strata engine cannot
+# read its ternary safetensors, so Fissure starts that server and talks to its
+# OpenAI API. A folder with `runtime/qwen4_server.py` and `weights/config.json`
+# under `model_dirs()` (for example `~/models/qwen4-bitcos`) is offered as a
+# model; a `.venv` in the folder or a sibling `<folder>-venv` supplies Python.
+QWEN4_BITCOS_RUNTIME = "qwen4-bitcos"
+BITCOS_MAX_CTX = 32768
+
+
+def model_is_external(model: dict | None) -> bool:
+    """True for a model whose own OpenAI server Fissure starts."""
+    cfg = (model or {}).get("config") or {}
+    return str(cfg.get("runtime") or "") == QWEN4_BITCOS_RUNTIME
+
+
+def _dir_bytes(path: Path) -> int:
+    total = 0
+    try:
+        for item in path.rglob("*"):
+            try:
+                if item.is_file():
+                    total += item.stat().st_size
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return total
+
+
+def _runtime_python(folder: Path) -> str:
+    """The model folder's venv Python, a sibling venv, or this Python."""
+    for candidate in (folder / ".venv" / "bin" / "python",
+                      folder / ".venv" / "Scripts" / "python.exe",
+                      folder.parent / (folder.name + "-venv") / "bin" / "python",
+                      folder.parent / (folder.name + "-venv") / "Scripts" / "python.exe"):
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+def _external_models() -> list[dict]:
+    """Installed folders that carry the Qwen4 Bitcos runtime, biggest first."""
+    found: list[dict] = []
+    seen: set[str] = set()
+    for root in model_dirs():
+        scripts = list(root.glob("runtime/qwen4_server.py"))
+        scripts += list(root.glob("*/runtime/qwen4_server.py"))
+        for script in sorted(scripts):
+            folder = script.parent.parent
+            weights = folder / "weights"
+            if not (weights / "config.json").is_file() or not (weights / "backbone").is_dir():
+                continue
+            try:
+                key = str(folder.resolve())
+            except OSError:
+                key = str(folder)
+            if key in seen:
+                continue
+            seen.add(key)
+            name = "qwen4-bitcos-ternary"
+            found.append({
+                "name": name,
+                "title": "Qwen4-35B Bitcos Ternary Hybrid",
+                "arch": "qwen4_moe",
+                "config": {"runtime": QWEN4_BITCOS_RUNTIME, "script": str(script),
+                           "release_dir": str(weights), "args": []},
+                "config_path": None,
+                "slug": f"{name}.json",
+                "source": str(root),
+                "path": folder,
+                "bytes": _dir_bytes(weights),
+                "ctx": 8192,
+                "ctx_cap": BITCOS_MAX_CTX,
+                "port": 8089,
+            })
+    return found
+
+
+def external_server_args(model: dict, settings: dict) -> list[str]:
+    """The argv after the server script for the Bitcos Qwen4 runtime."""
+    cfg = model["config"]
+    args = [str(a) for a in cfg.get("args") or []]
+    if not settings.get("engram", True):
+        args.append("--no-engram")
+    if not settings.get("mtp", True):
+        args.append("--no-mtp")
+    args += ["--release-dir", str(cfg.get("release_dir") or model["path"]),
+             "--gpu-index", str(int(cfg.get("gpu_index") or 0)),
+             "--max-seq-len", str(int(settings["ctx"]))]
+    think = int(settings.get("think_tokens") or 0)
+    if think > 0:
+        args += ["--max-think-tokens", str(think)]
+    args += ["--host", "127.0.0.1", "--port", str(int(settings["port"]))]
+    return args
+
+
+def external_argv(model: dict, settings: dict) -> list[str]:
+    """The full command that starts this model's own server."""
+    folder = Path(model["path"])
+    script = str(model["config"].get("script") or (folder / "runtime" / "qwen4_server.py"))
+    return [_runtime_python(folder), script, *external_server_args(model, settings)]
+
+
 def _meta_int(meta: dict, suffix: str) -> int | None:
     """A GGUF scalar by its name after the architecture, e.g. block_count."""
     for key, value in meta.items():
@@ -385,6 +492,10 @@ def ctx_info(model: dict) -> tuple[int, float]:
     cached = _CTX_INFO.get(key)
     if cached is not None:
         return cached
+    if model_is_external(model):
+        info = (int(model.get("ctx_cap") or BITCOS_MAX_CTX), 0.0)
+        _CTX_INFO[key] = info
+        return info
     cap, per_token = 0, 0.0
     path = model.get("path")
     if path is not None:
@@ -410,6 +521,8 @@ def ctx_info(model: dict) -> tuple[int, float]:
 
 def ctx_cap(model: dict) -> int:
     cap = ctx_info(model)[0]
+    if model_is_external(model):
+        return min(cap, int(model.get("ctx_cap") or BITCOS_MAX_CTX))
     if model_is_sycl(model):
         # whole-window KV for a 512K context does not fit a 16 GB Arc: do not
         # let a saved number grow past 32K (the installed config's own value,
@@ -430,6 +543,8 @@ def ctx_choices(model: dict) -> list[int]:
 
 def ctx_note(model: dict, ctx: int, kv: str) -> str:
     """The row's note: the ceiling, and what this window costs in the card."""
+    if model_is_external(model):
+        return "up to 32768 tokens · 32K uses about 14.4 GB VRAM on an Arc A770"
     cap, per_token = ctx_info(model)
     bits = [f"up to {cap}: this model's own ceiling"]
     scale = {"q8_0": 0.53, "q4_0": 0.28}.get(str(kv), 1.0)
@@ -889,8 +1004,8 @@ def engine_models() -> list[dict]:
     own measurements. The rest are GGUFs found under `model_dirs()`, each given
     a config built from the first installed model's engine.
     """
-    found = _installed_models()
-    found.extend(_folder_models(found))
+    installed = _installed_models()
+    found = installed + _folder_models(installed) + _external_models()
     found.sort(key=lambda m: -m["bytes"])
     return found
 
@@ -1327,6 +1442,8 @@ def engine_args(model: dict, settings: dict) -> list[str]:
     replace only the flags they show. The Intel (SYCL) engine has its own flag
     names, so a SYCL config is retuned with those.
     """
+    if model_is_external(model):
+        return external_server_args(model, settings)
     args = [str(a) for a in model["config"].get("args") or []]
     if is_sycl_config(model["config"]):
         return sycl_engine_args(args, settings)
@@ -1533,6 +1650,8 @@ def tail(path: Path, lines: int = 12) -> list[str]:
 
 def engine_argv(model: dict, settings: dict) -> list[str]:
     """The argv for this start, on the engine build this install was made for."""
+    if model_is_external(model):
+        return external_argv(model, settings)
     name = effective_backend(model)
     if name in ("auto", "hip"):
         return with_card_env(server_argv(model, settings))
@@ -1547,7 +1666,7 @@ def start_engine(model: dict, settings: dict) -> subprocess.Popen:
     active = effective_backend(model)
     env = dict(os.environ, **{name: str(ROOT) for name in HOME_ENV},
                **(BACKENDS[active]["env"] if active in BACKENDS else {}))
-    if active == "sycl":
+    if active == "sycl" and not model_is_external(model):
         for name, value in SYCL_A770_ENV.items():
             env.setdefault(name, value)
     log = log_path(model, settings)
@@ -1681,7 +1800,7 @@ def run_session(model: dict, settings: dict, attach_to: str | None = None,
         live = probe(base)
         if attach_to and not live:
             raise SystemExit(me.c(me.RED, f"fissure: nothing answering at {base}."))
-        if live and live.get("loaded"):
+        if live and (live.get("loaded") or live.get("status") == "ok"):
             attached = True                 # somebody's engine already owns this port
             shown = dict(settings)
             if int(live.get("max_context") or 0) > 0:
@@ -1690,9 +1809,10 @@ def run_session(model: dict, settings: dict, attach_to: str | None = None,
             _card(model, shown, base, engine=str(live.get("model") or "another engine"))
         else:
             shown = dict(settings)
-            prepare_sycl(model)             # calibration, MTP flags, pack path (no build)
-            ensure_pack(model)              # native pack for the Intel engine (built once)
-            ensure_tokenizer(model)         # before the card: a repair changes what it says
+            if not model_is_external(model):
+                prepare_sycl(model)         # calibration, MTP flags, pack path (no build)
+                ensure_pack(model)          # native pack for the Intel engine (built once)
+                ensure_tokenizer(model)     # before the card: a repair changes what it says
             _card(model, shown, base)
             proc = start_engine(model, settings)
             wait_ready(base, proc, log_path(model, settings), lazy=bool(settings["lazy"]))
@@ -1722,6 +1842,14 @@ def _card(model: dict, settings: dict, base: str, engine: str | None = None) -> 
         print("    engine   " + engine + me.c(me.DIM, "   ·   already running, left as it is"))
         print("    window   " + str(int(settings["ctx"])) + " tokens" + me.c(me.DIM,
               f"  ·  replies up to {replies}"))
+    elif model_is_external(model):
+        print("    model    " + model["title"] + me.c(me.DIM, f"  {me.human(model['bytes'])} · own OpenCL runtime"))
+        print("    window   " + f"{int(settings['ctx'])} tokens" + me.c(me.DIM,
+              f"  ·  replies up to {replies}"))
+        print("    engine   " + me.c(me.DIM, "qwen4_server.py · engram "
+              + ("on" if settings.get("engram", True) else "off")
+              + " · mtp " + ("on" if settings.get("mtp", True) else "off")))
+        print("    folder   " + me.c(me.DIM, str(model["path"])))
     else:
         print("    model    " + model["title"] + me.c(me.DIM, f"  {me.human(model['bytes'])}"
                                                       + (f" · {model['arch']}" if model.get("arch") else "")))
@@ -1855,6 +1983,7 @@ def load_saved() -> dict:
 def defaults(model: dict, saved: dict) -> dict:
     """The rows' starting values: the model's own tuning, then what was saved."""
     sycl_model = model_is_sycl(model)
+    external = model_is_external(model)
     # Tuning belongs to the engine that saved it. A config saved before 0.5.8
     # carries no `engine` and belongs to the CUDA/HIP engines. A SYCL model
     # ignores the context, window, swaps, prefill, KV state, KV format and
@@ -1862,9 +1991,11 @@ def defaults(model: dict, saved: dict) -> dict:
     # 1,048,576-token context saved on a 16 GB card is 14 GB of KV cache, which
     # on the Intel engine can leave almost no VRAM for the expert cache (the
     # setup config's own 8K-32K is the start).
-    keep_saved = str(saved.get("engine") or "gpu") == ("sycl" if sycl_model else "gpu")
+    engine_kind = "qwen4" if external else ("sycl" if sycl_model else "gpu")
+    keep_saved = str(saved.get("engine") or "gpu") == engine_kind
     tuning_keys = {"ctx", "threads", "window", "lookup", "swaps", "vram_reserve",
-                   "ram_experts", "prompt_batch", "prompt_cache"}
+                   "ram_experts", "prompt_batch", "prompt_cache",
+                   "engram", "mtp", "think_tokens"}
     out = {
         "ctx": int(model.get("ctx") or 65536),
         "max": 32768,
@@ -1891,18 +2022,23 @@ def defaults(model: dict, saved: dict) -> dict:
         "prompt_batch": int(model.get("prompt_batch") or 1024),
         "prompt_cache": int(model.get("prompt_cache") or 6),
         "gpu_experts": bool(model.get("gpu_experts", True)),
+        "engram": True,
+        "mtp": True,
+        "think_tokens": 8192,
     }
     for key, kind in (("ctx", int), ("max", int), ("threads", int), ("port", int),
                       ("temp", float), ("idle", int), ("max_steps", int),
                       ("window", int), ("lookup", int), ("swaps", int),
                       ("vram_reserve", int), ("ram_experts", int),
-                      ("prompt_batch", int), ("prompt_cache", int)):
+                      ("prompt_batch", int), ("prompt_cache", int),
+                      ("think_tokens", int)):
         value = saved.get(key)
         if key in tuning_keys and not keep_saved:
             continue
         if isinstance(value, kind) and not isinstance(value, bool):
             out[key] = int(value) if kind is int else float(value)
-    for key in ("yolo", "lazy", "monitor", "strict", "offline", "kv_whole", "gpu_experts"):
+    for key in ("yolo", "lazy", "monitor", "strict", "offline", "kv_whole", "gpu_experts",
+                "engram", "mtp"):
         if key in ("kv_whole", "gpu_experts") and not keep_saved:
             continue
         if isinstance(saved.get(key), bool):
@@ -1913,6 +2049,7 @@ def defaults(model: dict, saved: dict) -> dict:
         out["harness"] = saved["harness"]
     if keep_saved and saved.get("kv") in kv_choices(model):
         out["kv"] = saved["kv"]
+    out["think_tokens"] = max(0, min(65536, int(out.get("think_tokens") or 0)))
     if isinstance(saved.get("dir"), str):
         out["dir"] = saved["dir"]
     out["ctx"] = max(1024, min(out["ctx"], ctx_cap(model)))
@@ -1966,15 +2103,18 @@ class UI:
         work_note = "the sandbox for the files session"
         if work and not Path(work).expanduser().is_dir():
             work_note = "no such directory"
-        return [
+        rows = [
             ("context", f"{s['ctx']} tokens", ctx_note(self.model, int(s["ctx"]), s["kv"]), "choice"),
             ("max tokens", ceiling,
              "as much as the window leaves" if not s["max"]
              else "reply ceiling · pi defaults to 16k", "choice"),
             ("temperature", f"{s['temp']:.2f}",
              "chat sampling; pi sends its own", "choice"),
-            ("threads", str(s["threads"]),
-             f"CPU threads for the experts · {cores} cores", "number"),
+        ]
+        if not model_is_external(self.model):
+            rows.append(("threads", str(s["threads"]),
+                         f"CPU threads for the experts · {cores} cores", "number"))
+        rows += [
             ("port", str(s["port"]), "127.0.0.1", "number"),
             ("session", s["session"], SESSION_HELP[s["session"]], "choice"),
             ("harness", harness_label(s.get("harness") or DEFAULT_HARNESS),
@@ -1983,20 +2123,33 @@ class UI:
             ("max steps", str(s["max_steps"]), "tool calls per question", "number"),
             ("approvals", "auto (no prompts)" if s["yolo"] else "ask first",
              "write and run, in the files session", "bool"),
-            ("idle unload", idle_text(s["idle"]),
-             "unload after this quiet; frees the card", "choice"),
-            ("lazy load", "on" if s["lazy"] else "off",
-             "start unloaded; the first request loads", "bool"),
-            ("api monitor", "on" if s["monitor"] else "off",
-             "keep the last 100 requests at /api-monitor", "bool"),
-            ("strict model", "on" if s["strict"] else "off",
-             "reject a model id it is not serving", "bool"),
-            ("offline", "on" if s["offline"] else "off",
-             "no remote images, no MCP subprocesses", "bool"),
         ]
+        if not model_is_external(self.model):
+            rows += [
+                ("idle unload", idle_text(s["idle"]),
+                 "unload after this quiet; frees the card", "choice"),
+                ("lazy load", "on" if s["lazy"] else "off",
+                 "start unloaded; the first request loads", "bool"),
+                ("api monitor", "on" if s["monitor"] else "off",
+                 "keep the last 100 requests at /api-monitor", "bool"),
+                ("strict model", "on" if s["strict"] else "off",
+                 "reject a model id it is not serving", "bool"),
+                ("offline", "on" if s["offline"] else "off",
+                 "no remote images, no MCP subprocesses", "bool"),
+            ]
+        return rows
 
     def engine_rows(self) -> list[tuple[str, str, str, str]]:
         s = self.s
+        if model_is_external(self.model):
+            return [
+                ("engram", "on (host RAM)" if s["engram"] else "off",
+                 "10.7 GB Engram table in host RAM; off saves RAM", "bool"),
+                ("mtp", "on" if s["mtp"] else "off",
+                 "ternary MTP speculative decoding", "bool"),
+                ("thinking cap", str(s["think_tokens"]),
+                 "max think tokens before the answer; 0 = server default", "number"),
+            ]
         sycl = model_is_sycl(self.model)
         rows = [
             ("kv cache", s["kv"], "the attention caches' format", "choice"),
@@ -2083,6 +2236,8 @@ class UI:
             s["prompt_batch"] = self._cycle(prefill_choices(self.model), s["prompt_batch"], delta)
         elif name == "prompt cache":
             s["prompt_cache"] = self._cycle(PROMPT_CACHE_CHOICES, s["prompt_cache"], delta)
+        elif name == "thinking cap":
+            s["think_tokens"] = max(0, min(65536, s["think_tokens"] + 512 * delta))
 
     def prompt(self, label: str, current: str = "") -> str | None:
         """Ask for a line in cooked mode: raw mode has no line editing.
@@ -2142,6 +2297,7 @@ class UI:
                         else (os.cpu_count() or 16), "threads"),
             "port": (8000, 9000, "port"),
             "max steps": (1, 64, "max_steps"),
+            "thinking cap": (0, 65536, "think_tokens"),
         }
         if name not in limits:
             return
@@ -2201,7 +2357,8 @@ class UI:
         indent = me.frame_indent(cols, width)
         inner = max(10, width - 4)
         out = self.header()
-        borrowed = sum(1 for m in self.models if not m.get("config_path"))
+        borrowed = sum(1 for m in self.models
+                       if not m.get("config_path") and not model_is_external(m))
         tail = [
             "",
             _hint_line("↑↓ move · Enter select · h harnesses · d doctor · q quit",
@@ -2368,21 +2525,31 @@ class UI:
                 bits.append(f"{int(live['max_context'])} token window")
             port = f"{s['port']} · " + " · ".join(bits)
         ceiling = int(s["max"]) or int(s["ctx"])
-        lines = [
-            ("install", str(ROOT) + ("" if SERVER.is_file() else "  ·  no serve/server.py")),
-            ("backend", backend_label()
-             + ("" if backend_name() == "auto" else f"  ·  {backend_name()}")
-             + ("  ·  from the model's config" if backend_name() == "auto" else "")),
-            ("model", f"{self.model['title']}  {me.human(self.model['bytes'])}"),
-            ("file", str(self.model["path"])),
-            ("config", str(STATE / "configs" / self.model["slug"])
-             + ("" if self.model.get("config_path") else "  ·  built here")),
-            ("tokenizer", str(self.model["config"].get("tokenizer") or "none")
-             + (f"  ·  {self.model['tokenizer_note']}" if self.model.get("tokenizer_note") else "")),
-            ("port", port),
-            ("pi", f"{PI_CONFIG} · maxTokens {ceiling}"),
-            ("log", str(log_path(self.model, s))),
-        ]
+        if model_is_external(self.model):
+            lines = [
+                ("model", f"{self.model['title']}  {me.human(self.model['bytes'])}"),
+                ("folder", str(self.model["path"])),
+                ("runtime", str(self.model["config"].get("script") or "")),
+                ("python", _runtime_python(Path(self.model["path"]))),
+                ("port", port),
+                ("log", str(log_path(self.model, s))),
+            ]
+        else:
+            lines = [
+                ("install", str(ROOT) + ("" if SERVER.is_file() else "  ·  no serve/server.py")),
+                ("backend", backend_label()
+                 + ("" if backend_name() == "auto" else f"  ·  {backend_name()}")
+                 + ("  ·  from the model's config" if backend_name() == "auto" else "")),
+                ("model", f"{self.model['title']}  {me.human(self.model['bytes'])}"),
+                ("file", str(self.model["path"])),
+                ("config", str(STATE / "configs" / self.model["slug"])
+                 + ("" if self.model.get("config_path") else "  ·  built here")),
+                ("tokenizer", str(self.model["config"].get("tokenizer") or "none")
+                 + (f"  ·  {self.model['tokenizer_note']}" if self.model.get("tokenizer_note") else "")),
+                ("port", port),
+                ("pi", f"{PI_CONFIG} · maxTokens {ceiling}"),
+                ("log", str(log_path(self.model, s))),
+            ]
         body: list[str] = []
         for label, value in lines:
             body.append(me.c(me.DIM, menu.fit(label, 10)) + " "
@@ -2421,14 +2588,19 @@ class UI:
             for color, line in zip(me.FISSURE_ART_COLORS, me.FISSURE_ART):
                 print("  " + me.c(color, line))
             print()
-            prepare_sycl(self.model)
-            print("  " + me.c(me.DIM, "config  ") + str(derived_config(self.model, self.s)))
-            print("  " + me.c(me.DIM, "engine  ") + " ".join(
-                shlex.quote(a) for a in engine_args(self.model, self.s)))
-            print("  " + me.c(me.DIM, "server  ") + " ".join(
-                shlex.quote(a) for a in server_argv(self.model, self.s)))
-            print()
-            print("  " + me.c(me.DIM, "log     ") + str(log_path(self.model, self.s)))
+            if model_is_external(self.model):
+                print("  " + me.c(me.DIM, "runtime ") + " ".join(
+                    shlex.quote(a) for a in external_argv(self.model, self.s)))
+                print("  " + me.c(me.DIM, "log     ") + str(log_path(self.model, self.s)))
+            else:
+                prepare_sycl(self.model)
+                print("  " + me.c(me.DIM, "config  ") + str(derived_config(self.model, self.s)))
+                print("  " + me.c(me.DIM, "engine  ") + " ".join(
+                    shlex.quote(a) for a in engine_args(self.model, self.s)))
+                print("  " + me.c(me.DIM, "server  ") + " ".join(
+                    shlex.quote(a) for a in server_argv(self.model, self.s)))
+                print()
+                print("  " + me.c(me.DIM, "log     ") + str(log_path(self.model, self.s)))
             print()
             sys.stdout.write("  " + me.c(me.DIM, "press enter to go back"))
             sys.stdout.flush()
@@ -2450,7 +2622,8 @@ class UI:
 
     def save(self) -> None:
         data = {"model": self.model["name"],
-                "engine": "sycl" if model_is_sycl(self.model) else "gpu", **self.s}
+                "engine": "qwen4" if model_is_external(self.model)
+                else ("sycl" if model_is_sycl(self.model) else "gpu"), **self.s}
         try:
             CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
             CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n")
@@ -2566,6 +2739,8 @@ class UI:
 
 def _flag_summary(model: dict, settings: dict) -> list[str]:
     """The flags this start sets, as the screen under the rows prints them."""
+    if model_is_external(model):
+        return external_server_args(model, settings)
     args = engine_args(model, settings)
     if model_is_sycl(model):
         keep = ("--kv", "--kv-grow", "--no-kv-grow", "--spec", "--suffix-draft",
@@ -2644,6 +2819,12 @@ def direct(models: list[dict], saved: dict, args) -> int:
     if args.dry_run:
         if model is None:
             raise SystemExit("fissure: --dry-run needs an installed model")
+        if model_is_external(model):
+            print(json.dumps({"model": model["name"], "backend": "external",
+                              "runtime": QWEN4_BITCOS_RUNTIME,
+                              "settings": settings, "config": None,
+                              "argv": external_argv(model, settings)}, indent=2))
+            return 0
         prepare_sycl(model)
         print(json.dumps({"model": model["name"], "backend": backend_name(),
                           "settings": settings,
@@ -2695,7 +2876,7 @@ def main(argv: list[str]) -> int:
 
     where = models_dir()
     models = engine_models()
-    if not TERMINAL.is_dir():
+    if not TERMINAL.is_dir() and not any(model_is_external(m) for m in models):
         raise SystemExit(me.c(me.RED, f"fissure: no engine install at {ROOT}.")
                          + "\n  run the engine's own installer first"
                          + "\n  (setup.sh --backend hip|cuda|sycl in its tree)")

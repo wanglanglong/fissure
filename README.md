@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.13 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.14 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.13_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.14_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.13-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.14-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.
@@ -279,7 +279,7 @@ table that `--spec` and the expert cache need). The Intel engine also needs a
 native pack: a folder with `native_experts.txt`. Without one it reads the
 folder as the old Q2_0 pack and stops with "this CPU cannot run the expert
 kernel" on a CPU without AVX-512. When the config has no `--pack`, or the
-folder lacks that file, 0.5.13 builds a native pack from the model's own GGUF
+folder lacks that file, 0.5.14 builds a native pack from the model's own GGUF
 with the engine's `terminal/tools/iq_pack.py` before the start (one time, a
 few minutes; Qwen4exp and Unsloth UD files get `--compat-bf16`), writes `--pack`
 into the config, and uses the pack's tokenizer when it built one. When the
@@ -314,6 +314,32 @@ engine is still PolyStrata's job (`docs/INTEL_ARC.md`); on Linux the
 `fissure-intel-sycl` package's `install.sh` builds the `strata-sycl-dev` image
 and the engine with Docker first when they are missing, then runs
 `setup.sh --backend sycl`.
+
+## External models (Bitcos Qwen4 ternary)
+
+`TheSanchezian/Qwen4-35B-Bitcos-Ternary-Hybrid-Uncensored` ships its own
+Python/OpenCL server and ternary safetensors, not a GGUF: the strata engine
+cannot load it. Fissure offers a folder under `models/` (or `~/models`) that
+has `runtime/qwen4_server.py` and `weights/config.json` as
+`Qwen4-35B Bitcos Ternary Hybrid` (`qwen4-bitcos-ternary`). It starts that
+folder's server and uses its OpenAI API; it does not use `serve/server.py`.
+Fissure looks for Python at `<folder>/.venv/bin/python`, a sibling
+`<folder>-venv/bin/python`, then `python3`. The runtime's own screen has rows
+for Engram (host RAM), MTP speculative decoding and the thinking cap; context
+is capped at 32K, which the model card measures at about 14.4 GB VRAM on an
+Arc A770. The server supports `/v1/chat/completions` and `/v1/models`, not
+`/v1/responses`.
+
+Install it with Hugging Face's downloader and its Python dependencies:
+
+```sh
+mkdir -p ~/models && python3 -m venv ~/models/qwen4-bitcos-venv && ~/models/qwen4-bitcos-venv/bin/pip install -U numpy torch safetensors pyopencl transformers tiktoken huggingface_hub && ~/models/qwen4-bitcos-venv/bin/hf download TheSanchezian/Qwen4-35B-Bitcos-Ternary-Hybrid-Uncensored --local-dir ~/models/qwen4-bitcos
+```
+
+Then `fissure --list` lists it; `fissure --model bitcos --session chat`
+starts it and opens the chat. `fissure --model bitcos --dry-run` prints the
+command. An already running server can be joined with
+`fissure --attach http://127.0.0.1:8089 --session chat`.
 
 ## Harnesses
 
