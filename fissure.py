@@ -93,11 +93,12 @@ ROOT = engine_root()
 TERMINAL = ROOT / "terminal"
 SERVER = TERMINAL / "serve" / "server.py"
 TOKENIZER_TOOL = TERMINAL / "tools" / "strata_tokenizer.py"
+IQ_PACK_TOOL = TERMINAL / "tools" / "iq_pack.py"
 ENV_SH = ROOT / "env-amd.sh"
 # PolyStrata's Intel (SYCL) server: the same server plus the Intel Monitor readings.
 # setup's SYCL run scripts start this one when the checkout has it.
 SERVER_INTEL = ROOT / "engine" / "sycl" / "serve" / "server_intel.py"
-VERSION = "0.5.10"
+VERSION = "0.5.11"
 # the engine's own setup makes a private env on every platform: bin/python on a
 # POSIX install, Scripts/python.exe on Windows
 VENV_PY = (TERMINAL / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
@@ -520,6 +521,116 @@ def sycl_container_path(path: str | Path, root: Path) -> str | None:
     return f"{SYCL_MOUNT}/{rel.as_posix()}" if rel.parts else SYCL_MOUNT
 
 
+def _sycl_container_engine(cfg: dict) -> bool:
+    """True when the config starts the Docker wrapper (paths are /work/...)."""
+    return Path(str(cfg.get("exe") or "")).name.startswith("strata-sycl")
+
+
+def _sycl_engine_spelling(host: Path, cfg: dict) -> str:
+    """A host path as this SYCL config spells paths: /work/... in the wrapper, host paths otherwise."""
+    if _sycl_container_engine(cfg):
+        mapped = sycl_container_path(host, sycl_root(cfg) or ROOT)
+        if mapped is not None:
+            return mapped
+    return str(host)
+
+
+def _sycl_pack_dir(model: dict) -> tuple[Path, str]:
+    """The folder that holds this SYCL model's native pack, and its --pack value.
+
+    A native (i-quant, IQ or NVFP4) pack has `native_experts.txt`; without one
+    the engine reads the folder as the old Q2_0 pack, whose CPU kernel needs
+    AVX-512. A folder GGUF built here has no pack yet, and an older config may
+    name none (the engine then looks for `pack/full`). The folder is taken from
+    the config, else from the base model's packs folder (`<data>/packs/<name>`),
+    and `--pack` is written into the config's args.
+    """
+    cfg = model["config"]
+    args = [str(a) for a in cfg.get("args") or []]
+    val = _flag(args, "--pack")
+    host: Path | None = None
+    if val:
+        host = sycl_host_path(val, cfg, default_root=ROOT)
+        nested = host / "pack"
+        if not (host / "native_experts.txt").is_file() and (nested / "native_experts.txt").is_file():
+            host = nested
+    if host is None:
+        tok = tokenizer_dir(model)
+        packs: Path | None = None
+        if tok.name == "tokenizer":
+            if tok.parent.parent.name == "packs":
+                packs = tok.parent.parent
+            if model.get("config_path") is not None and (
+                    (tok.parent / "index.txt").is_file()
+                    or (tok.parent / "native_experts.txt").is_file()
+                    or (tok.parent / "pack").is_dir()
+                    or packs is not None):
+                host = tok.parent
+        if host is None:
+            if packs is not None and os.access(packs, os.W_OK):
+                host = packs / model["name"]
+            elif _sycl_container_engine(cfg):
+                host = (sycl_root(cfg) or ROOT) / "PolyStrata-data" / "packs" / model["name"]
+            else:
+                host = STATE / "packs" / model["name"]
+    value = _sycl_engine_spelling(host, cfg)
+    cfg["args"] = _set_flag(args, "--pack", value)
+    return host, value
+
+
+def plan_pack(model: dict) -> Path | None:
+    """Set the Intel engine's --pack flag on this model's args, without building."""
+    if not model_is_sycl(model):
+        return None
+    host, _ = _sycl_pack_dir(model)
+    return host
+
+
+def ensure_pack(model: dict) -> Path | None:
+    """Build the native expert pack this Intel model needs when it is missing.
+
+    The Intel engine refuses a pack without `native_experts.txt` on a CPU
+    without AVX-512. The engine's own iq_pack.py builds it from the model's
+    GGUF, offline, one time (a few minutes); the engine reads the experts from
+    the GGUF itself (no experts.bin copy). Qwen4exp and Unsloth UD GGUFs get
+    `--compat-bf16`, which the pack tool asks for on those files.
+    """
+    host = plan_pack(model)
+    if host is None or (host / "native_experts.txt").is_file():
+        return host
+    tool = IQ_PACK_TOOL if IQ_PACK_TOOL.is_file() else ROOT / "tools" / "iq_pack.py"
+    python = VENV_PY if VENV_PY.is_file() else Path(sys.executable)
+    gguf = Path(model["path"])
+    if not tool.is_file():
+        raise SystemExit(me.c(me.RED, "fissure: the Intel engine needs a native pack, and the engine's pack tool is not here.")
+                         + f"\n  {tool}"
+                         + "\n  the engine install looks incomplete: run its setup again")
+    try:
+        host.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise SystemExit(me.c(me.RED, f"fissure: cannot make the native pack folder {host}: {exc}")
+                         + "\n  make it writable, or run the engine's iq_pack.py by hand"
+                         + f"\n  {python} {tool} --gguf {gguf} --out {host}") from None
+    print("  " + me.c(me.AMBER, f"the native expert pack is missing ({host}): building it "
+          "with the engine's iq_pack.py (one time, a few minutes)"), flush=True)
+    cmd = [str(python), str(tool), "--gguf", str(gguf), "--out", str(host)]
+    arch = str(model.get("arch") or _gguf_arch(gguf) or "").lower()
+    if arch == "qwen4exp" or "UD-" in str(model.get("title") or gguf.name):
+        cmd.append("--compat-bf16")
+    run = subprocess.run(cmd, env=dict(os.environ, STRATA_EXIT_WITH_PARENT="1"))
+    if run.returncode != 0 or not (host / "native_experts.txt").is_file():
+        manual = " ".join(shlex.quote(c) for c in cmd)
+        raise SystemExit(me.c(me.RED, "fissure: the native expert pack could not be built.")
+                         + "\n  build it by hand with the engine's own tool:"
+                         + f"\n  {manual}")
+    print("  " + me.c(me.TEAL, f"native pack built: {host}"), flush=True)
+    if (host / "tokenizer" / "vocab.json").is_file():
+        cfg = model["config"]
+        cfg["tokenizer"] = _sycl_engine_spelling(host / "tokenizer", cfg)
+        model["tokenizer_note"] = ""
+    return host
+
+
 def _cpu_physical_cores() -> int:
     """Physical cores, from /proc/cpuinfo's (physical id, core id) pairs."""
     try:
@@ -894,8 +1005,9 @@ def _folder_models(installed: list[dict]) -> list[dict]:
             arch = own_arch or str(base.get("arch") or "")
             if sycl:
                 # the SYCL engine reads the GGUF through --native, and only the
-                # card's tuning flags are copied: --pack, --ple-gguf and
-                # --expert-profile name the base model's own files.
+                # card's tuning flags are copied: --pack and --ple-gguf name
+                # the base model's own files (plan_pack/ensure_pack builds this
+                # model's native pack; the engine finds its PLE shard itself).
                 model_arg = container if container_engine else str(path)
                 engine_args_list = ["--native", model_arg, "--max-context", str(ctx)]
                 for flag in ("--prefill", "--spec", "--spec-min-p", "--ple-io",
@@ -906,6 +1018,15 @@ def _folder_models(installed: list[dict]) -> list[dict]:
                 for flag in ("--stream-experts", "--no-prefill-borrow"):
                     if flag in base_args:
                         engine_args_list.append(flag)
+                # the expert profile is the model family's ranking (the device
+                # residency table --spec and the expert cache need on SYCL), not
+                # a quant's own file: copy it for another quant of the family
+                profile = _flag(base_args, "--expert-profile")
+                if profile:
+                    p_host = sycl_host_path(profile, base, default_root=ROOT)
+                    p_arg = (sycl_container_path(p_host, mount) or profile
+                             if container_engine else str(p_host))
+                    engine_args_list += ["--expert-profile", p_arg]
                 # the draft layer (--mtp) was built from the base model's own
                 # weights: right for another quant of the same architecture
                 # (drafting is what takes an Arc A770 from about 15 to 40+
@@ -1407,6 +1528,7 @@ def run_session(model: dict, settings: dict, attach_to: str | None = None,
             _card(model, shown, base, engine=str(live.get("model") or "another engine"))
         else:
             shown = dict(settings)
+            ensure_pack(model)              # native pack for the Intel engine (built once)
             ensure_tokenizer(model)         # before the card: a repair changes what it says
             _card(model, shown, base)
             proc = start_engine(model, settings)
@@ -2136,6 +2258,7 @@ class UI:
             for color, line in zip(me.FISSURE_ART_COLORS, me.FISSURE_ART):
                 print("  " + me.c(color, line))
             print()
+            plan_pack(self.model)
             print("  " + me.c(me.DIM, "config  ") + str(derived_config(self.model, self.s)))
             print("  " + me.c(me.DIM, "engine  ") + " ".join(
                 shlex.quote(a) for a in engine_args(self.model, self.s)))
@@ -2358,6 +2481,7 @@ def direct(models: list[dict], saved: dict, args) -> int:
     if args.dry_run:
         if model is None:
             raise SystemExit("fissure: --dry-run needs an installed model")
+        plan_pack(model)
         print(json.dumps({"model": model["name"], "backend": backend_name(),
                           "settings": settings,
                           "config": str(derived_config(model, settings)),
