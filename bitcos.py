@@ -7,6 +7,7 @@ opens a simple terminal chat. Standard library only.
     bitcos                               chat on port 8089, 8K context
     bitcos --ask "hello"                 one answer, then stop
     bitcos --ctx 32768 --no-engram       32K context, skip the CPU Engram
+    /ctx 32768 (in chat)                 change the window now and save it
     bitcos --serve                       leave the OpenAI API up until Ctrl+C
     bitcos --attach http://127.0.0.1:8089 --ask "hi"
     bitcos --harness opencode            start the server, hand over to an agent
@@ -32,12 +33,15 @@ import urllib.error as urlerror
 import urllib.request as urlrequest
 from pathlib import Path
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 TITLE = "Qwen4-35B Bitcos Ternary Hybrid"
 HOME = Path.home()
 STATE = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "bitcos"
 DEFAULT_PORT = 8089
 DEFAULT_CTX = 8192
+CTX_FIT = 32768
+CTX_MAX = 1048576
+SETTINGS = STATE / "settings.json"
 DEFAULT_THINK = 8192
 DEFAULT_TIMEOUT = 900.0
 
@@ -65,6 +69,37 @@ def fail(message: str) -> None:
 
 def default_log(port: int) -> Path:
     return STATE / "logs" / f"server-{port}.log"
+
+
+def load_settings() -> dict:
+    try:
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_settings(values: dict) -> None:
+    data = load_settings()
+    data.update(values)
+    try:
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        print("  " + paint(AMBER, f"could not save {SETTINGS}: {exc}"))
+
+
+def saved_ctx() -> int | None:
+    value = load_settings().get("ctx")
+    if isinstance(value, int) and not isinstance(value, bool) and 1024 <= value <= CTX_MAX:
+        return value
+    return None
+
+
+def ctx_note(ctx: int) -> str:
+    if ctx <= CTX_FIT:
+        return "32768 is the most that fits the 16 GB card: about 14.4 GB VRAM"
+    return "over 32768 may not fit the 16 GB card: 32768 takes about 14.4 GB VRAM"
 
 
 def looks_like_model(folder: Path) -> bool:
@@ -536,12 +571,64 @@ def chat_turn(api: Api, history: list[dict], prompt: str,
 
 
 HELP = """
+  /ctx N  set the context window in tokens and save it (e.g. /ctx 32768)
+  /ctx    show the current window
   /reset  clear the conversation
   /exit   quit and stop the server
 """
 
 
-def run_chat(api: Api, args: argparse.Namespace, max_tokens: int) -> int:
+def set_ctx_command(raw: str, session: dict | None, args: argparse.Namespace,
+                    max_tokens: int) -> int:
+    """`/ctx N`: save a new window and restart the server we started, if any."""
+    try:
+        new_ctx = int(raw)
+    except ValueError:
+        new_ctx = -1
+    if not 1024 <= new_ctx <= CTX_MAX:
+        print("  " + paint(AMBER, f"window: a number from 1024 to {CTX_MAX}, e.g. /ctx 32768"))
+        print()
+        return max_tokens
+    if new_ctx == args.ctx:
+        save_settings({"ctx": new_ctx})
+        print("  " + paint(DIM, f"window is {new_ctx} tokens  ·  " + ctx_note(new_ctx)))
+        print()
+        return max_tokens
+    save_settings({"ctx": new_ctx})
+    old_ctx = args.ctx
+    args.ctx = new_ctx
+    if args.max is None:
+        max_tokens = max(512, new_ctx - 1024)
+    if new_ctx > CTX_FIT:
+        print("  " + paint(AMBER, "note: " + ctx_note(new_ctx)))
+    proc = session.get("proc") if session else None
+    if proc is None:
+        print("  " + paint(DIM, f"window saved: {new_ctx} tokens; it applies when bitcos starts its own server"))
+        print()
+        return max_tokens
+    print("  " + paint(DIM, f"restarting the server with window {new_ctx} tokens ..."), flush=True)
+    stop_server(proc)
+    session["proc"] = None
+    cmd = server_command(session["folder"], session["python"], args)
+    proc = start_server(cmd, session["folder"], session["log"])
+    session["proc"] = proc
+    try:
+        wait_ready(session["base"], proc, session["log"], session["timeout"])
+    except SystemExit:
+        args.ctx = old_ctx
+        save_settings({"ctx": old_ctx})
+        if session["proc"] is not None:
+            stop_server(session["proc"])
+            session["proc"] = None
+        print("  " + paint(AMBER, f"window {new_ctx} did not start; the saved window is back to {old_ctx}"))
+        return max_tokens
+    print("  " + paint(DIM, f"window {new_ctx}  ·  max {max_tokens}  ·  saved for next start"))
+    print()
+    return max_tokens
+
+
+def run_chat(api: Api, args: argparse.Namespace, max_tokens: int,
+             session: dict | None = None) -> int:
     history: list[dict] = []
     if args.system:
         history.append({"role": "system", "content": args.system})
@@ -563,6 +650,14 @@ def run_chat(api: Api, args: argparse.Namespace, max_tokens: int) -> int:
             return 0
         if prompt == "/help":
             print(HELP)
+            continue
+        if prompt in ("/ctx", "/window"):
+            print("  " + paint(DIM, f"window {args.ctx} tokens  ·  " + ctx_note(args.ctx)))
+            print()
+            continue
+        if prompt.startswith(("/ctx ", "/window ")):
+            max_tokens = set_ctx_command(prompt.split(None, 1)[1].strip(), session,
+                                         args, max_tokens)
             continue
         if prompt in ("/reset", "/clear"):
             history.clear()
@@ -588,6 +683,8 @@ def print_card(base: str, body: dict, args: argparse.Namespace,
     if isinstance(vram, (int, float)):
         runtime += f"  ·  VRAM {float(vram):.2f} GB"
     print("    runtime  " + runtime)
+    if args.ctx > CTX_FIT:
+        print("    note     " + paint(AMBER, ctx_note(args.ctx)))
     if attached:
         print("    server   already running; left up")
     elif log is not None:
@@ -605,8 +702,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--model-dir", help="model folder with runtime/ and weights/ ($BITCOS_DIR)")
     ap.add_argument("--python", help="Python with the runtime packages ($BITCOS_PYTHON)")
-    ap.add_argument("--ctx", type=int, default=DEFAULT_CTX,
-                    help="context window in tokens (default: 8192; 32768 uses about 14.4 GB VRAM)")
+    ap.add_argument("--ctx", type=int, default=None,
+                    help="context window in tokens (default: 8192 or the window saved by /ctx; "
+                         "32768 uses about 14.4 GB VRAM)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT,
                     help="port for the OpenAI API (default: 8089)")
     ap.add_argument("--gpu-index", type=int, default=0,
@@ -658,8 +756,12 @@ def main(argv: list[str] | None = None) -> int:
         fail("--harness starts an agent; do not combine it with --serve or --ask")
     if not 1 <= args.port <= 65535:
         fail("port must be between 1 and 65535")
+    if args.ctx is None:
+        args.ctx = saved_ctx() or DEFAULT_CTX
     if args.ctx < 1024:
         fail("--ctx must be at least 1024")
+    if args.ctx > CTX_MAX:
+        fail(f"--ctx must be at most {CTX_MAX}")
     if args.think_tokens < 0:
         fail("--think-tokens must be 0 or more")
     if args.max is not None and args.max < 1:
@@ -673,6 +775,7 @@ def main(argv: list[str] | None = None) -> int:
     max_tokens = args.max if args.max is not None else max(512, args.ctx - 1024)
 
     folder: Path | None = None
+    python: str | None = None
     cmd: list[str] | None = None
     log: Path | None = None
     if not args.attach:
@@ -721,7 +824,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.harness:
             return run_harness(args.harness, base, api.model, args.ctx,
                                args.harness_cmd, attached)
-        rc = run_chat(api, args, max_tokens)
+        session = {"proc": proc, "folder": folder, "python": python, "log": log,
+                   "base": base, "timeout": args.timeout}
+        rc = run_chat(api, args, max_tokens, session)
+        proc = session["proc"]
         if attached:
             print("  " + paint(DIM, "the server was already up; left running"))
         return rc
