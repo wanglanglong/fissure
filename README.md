@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.15 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.16 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.15_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.16_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.15-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.16-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.
@@ -356,6 +356,8 @@ bitcos --no-mtp                      # disable MTP speculative decoding
 bitcos --thinking high               # turn reasoning on
 bitcos --serve                       # leave the OpenAI API up until Ctrl+C
 bitcos --attach http://127.0.0.1:8089 --ask "hi"
+bitcos --harness opencode            # start the server, hand over to an agent
+bitcos --harnesses                   # list the agents it can hand over to
 bitcos --dry-run                     # print the server command
 ```
 
@@ -364,6 +366,17 @@ It runs `runtime/qwen4_server.py` with `--release-dir`, `--gpu-index`,
 `--max-think-tokens` flags. The Python is `--python`, `$BITCOS_PYTHON`, the
 folder's `.venv`, a sibling `qwen4-bitcos-venv`, then `python3`. In the chat,
 `/reset` clears the conversation and `/exit` quits and stops the server.
+
+`--harness NAME` starts the server, then runs that agent against it the same
+way `fissure --session harness` does, using the harness table in
+`fissure_core.py` beside `bitcos.py`; `--attach URL --harness NAME` hands over
+to a server that is already up. `--harnesses` lists the agents and marks those
+it cannot start. The server speaks only OpenAI Chat Completions, so harnesses
+that need another API (Claude Code, Codex, Gemini CLI) are refused, and GUI
+agents print the endpoint and settings block. `--harness custom --harness-cmd
+CMD` runs your own command with `OPENAI_BASE_URL`, `OPENAI_API_KEY` and
+`OPENAI_MODEL` in its environment. When the agent exits, `bitcos` stops the
+server it started.
 
 ## Harnesses
 

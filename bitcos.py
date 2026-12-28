@@ -9,6 +9,8 @@ opens a simple terminal chat. Standard library only.
     bitcos --ctx 32768 --no-engram       32K context, skip the CPU Engram
     bitcos --serve                       leave the OpenAI API up until Ctrl+C
     bitcos --attach http://127.0.0.1:8089 --ask "hi"
+    bitcos --harness opencode            start the server, hand over to an agent
+    bitcos --harnesses                   list the agents it can hand over to
     bitcos --dry-run                     print the server command
 
 Model folder: --model-dir, $BITCOS_DIR, ~/models/qwen4-bitcos, ~/qwen4-v1,
@@ -22,6 +24,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -29,7 +32,7 @@ import urllib.error as urlerror
 import urllib.request as urlrequest
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 TITLE = "Qwen4-35B Bitcos Ternary Hybrid"
 HOME = Path.home()
 STATE = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share") / "bitcos"
@@ -235,6 +238,124 @@ def stop_server(proc: subprocess.Popen | None) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
+
+
+def load_core():
+    """fissure_core.py beside this file: its harness table and setup code."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import fissure_core
+    except ImportError as exc:
+        fail(f"--harness needs fissure_core.py beside bitcos.py ({exc})")
+    return fissure_core
+
+
+def list_harnesses() -> int:
+    me = load_core()
+    print()
+    print("  " + paint(ORANGE, "harnesses")
+          + paint(DIM, "  ·  the Bitcos server serves only OpenAI Chat Completions"))
+    for name, spec in me.HARNESSES.items():
+        kind = spec.get("kind", "cli")
+        cmd = spec.get("command") or []
+        if spec.get("endpoint", "openai") != "openai":
+            state = f"needs the {spec.get('endpoint')} API: not for bitcos"
+        elif name == "custom":
+            state = "started with --harness-cmd CMD"
+        elif kind == "sdk":
+            state = "prints a code snippet"
+        elif kind == "manual":
+            state = "prints the endpoint and settings"
+        elif cmd and shutil.which(cmd[0]):
+            state = "installed"
+        elif cmd:
+            state = f"{cmd[0]} is not on PATH"
+        else:
+            state = "not installed"
+        print(f"    {name:<14} {str(spec.get('label') or ''):<27} {paint(DIM, state)}")
+    print()
+    return 0
+
+
+def harness_pointer(name: str, spec: dict, base: str, model_id: str, ctx: int) -> str:
+    """Endpoint and settings block (or code snippet) for a harness we do not start."""
+    root = base.removesuffix("/v1")
+
+    def fill(text: str) -> str:
+        return (str(text).replace("{base}", base).replace("{root}", root)
+                .replace("{model}", model_id).replace("{alias}", "fissure")
+                .replace("{ctx}", str(int(ctx))))
+
+    out = ["", "  " + paint(ORANGE, spec.get("label") or name)
+           + paint(DIM, f"  {spec.get('kind', 'cli')}  ·  {spec.get('endpoint', 'openai')}"),
+           "  " + paint(DIM, spec.get("how") or ""),
+           "",
+           "  " + paint(ORANGE, "endpoint") + "  " + base
+           + paint(DIM, f"   model {model_id}")]
+    code = spec.get("sdk")
+    if code:
+        language, body = code
+        out += ["", "  " + paint(ORANGE, language)]
+        for line in fill(body).rstrip("\n").splitlines():
+            out.append("    " + line)
+    out.append("")
+    return "\n".join(out)
+
+
+def run_harness(name: str, base: str, model_id: str, ctx: int,
+                cmd_override: str | None, attached: bool) -> int:
+    """Hand the terminal to an agent pointed at the Bitcos server."""
+    me = load_core()
+    spec = me.harness_spec(name)
+    if not spec:
+        fail(f"no harness named {name!r}.\n"
+             "  bitcos --harnesses lists them")
+    endpoint = spec.get("endpoint", "openai")
+    if endpoint != "openai":
+        fail(f"{spec.get('label') or name} speaks the {endpoint} API.\n"
+             "  the Bitcos server serves only OpenAI Chat Completions\n"
+             "  bitcos --harnesses lists the harnesses that fit")
+    url = base.rstrip("/") + "/v1"
+    if spec.get("kind") in ("sdk", "manual"):
+        print(harness_pointer(name, spec, url, model_id, ctx), flush=True)
+        if attached:
+            return 0
+        print("  " + paint(DIM, "press enter to stop the server"), flush=True)
+        try:
+            sys.stdin.readline()
+        except (KeyboardInterrupt, OSError):
+            pass
+        return 0
+    command = me.harness_command(name, cmd_override or None)
+    if not command:
+        fail("custom needs a command.\n"
+             '  bitcos --harness custom --harness-cmd "aider --model fissure"')
+    binary = shutil.which(command[0])
+    if not binary:
+        fail(f"{command[0]} is not on PATH.\n"
+             "  bitcos --harnesses lists what is installed\n"
+             "  or use --harness custom --harness-cmd CMD with your own agent")
+    try:
+        env, extra, notes = me.prepare_harness(name, url, model_id, ctx)
+    except me.HarnessNeedsConfig as exc:
+        print("  " + paint(AMBER, str(exc)), flush=True)
+        return 0
+    argv = [binary] + command[1:] + extra
+    print()
+    print("  " + paint(ORANGE, spec.get("label") or name) + "  →  " + base
+          + paint(DIM, f"   model {model_id}"))
+    for note in notes:
+        print("  " + paint(DIM, note))
+    print()
+    print("  " + paint(DIM, " ".join(shlex.quote(a) for a in argv)), flush=True)
+    try:
+        return subprocess.run(argv, env={**os.environ, **env}).returncode
+    except KeyboardInterrupt:
+        return 130
+    except OSError as exc:
+        fail(f"could not start {command[0]}: {exc}")
 
 
 class Api:
@@ -515,6 +636,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="send one prompt, print the answer, then exit")
     ap.add_argument("--serve", action="store_true",
                     help="start the server and leave the API up until Ctrl+C")
+    ap.add_argument("--harness", metavar="NAME",
+                    help="start the server, then hand the terminal to this agent")
+    ap.add_argument("--harness-cmd", metavar="CMD",
+                    help="command to run for --harness custom")
+    ap.add_argument("--harnesses", action="store_true",
+                    help="list the agents the server can hand over to, then exit")
     ap.add_argument("--dry-run", action="store_true",
                     help="print the server command, then exit")
     ap.add_argument("--version", action="version", version=f"bitcos {VERSION}")
@@ -523,8 +650,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.harnesses:
+        return list_harnesses()
     if args.serve and args.ask is not None:
         fail("--serve and --ask cannot be used together")
+    if args.harness and (args.serve or args.ask is not None):
+        fail("--harness starts an agent; do not combine it with --serve or --ask")
     if not 1 <= args.port <= 65535:
         fail("port must be between 1 and 65535")
     if args.ctx < 1024:
@@ -587,6 +718,9 @@ def main(argv: list[str] | None = None) -> int:
                 print()
                 return 0
         api = Api(base)
+        if args.harness:
+            return run_harness(args.harness, base, api.model, args.ctx,
+                               args.harness_cmd, attached)
         rc = run_chat(api, args, max_tokens)
         if attached:
             print("  " + paint(DIM, "the server was already up; left running"))
