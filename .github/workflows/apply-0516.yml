@@ -4,7 +4,6 @@ on:
     branches: [main]
 jobs:
   apply:
-    if: contains(github.event.head_commit.message, 'temp: apply 0.5.16 patch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
