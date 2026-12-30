@@ -29,7 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-SOURCES = ("fissure.py", "fissure_ui.py", "fissure_core.py", "bitcos.py")
+SOURCES = ("fissure.py", "fissure_ui.py", "fissure_core.py")
 # shipped inside every package: the folder a model goes in, and a note saying so
 MODELS_NOTE = REPO / "models" / "PUT-MODELS-HERE.txt"
 # the uninstaller: one POSIX script for the tarballs and the .deb, a .ps1 for
@@ -51,18 +51,6 @@ lib=${{self%%/bin/*}}/lib/fissure
 : "${{FISSURE_BACKEND_FILE:=$lib/../../share/fissure/backend.json}}"
 export FISSURE_BACKEND_FILE
 exec python3 "$lib/fissure.py" "$@"
-"""
-
-BITCOS_SHIM = """#!/bin/sh
-# bitcos -- small runner for Qwen4-35B Bitcos Ternary Hybrid
-#
-# One standard-library Python file: starts the model's own
-# runtime/qwen4_server.py, waits for /health, then opens a simple chat.
-# The model and its venv live in ~/models or $BITCOS_DIR.
-set -e
-self=$(readlink -f "$0")
-lib=${self%%/bin/*}/lib/fissure
-exec python3 "$lib/bitcos.py" "$@"
 """
 
 # The engine half of both POSIX installers: fetch PolyStrata's engine when this
@@ -183,10 +171,8 @@ if [ "$engine_only" = 0 ]; then
 	cp -a usr/lib/fissure "$prefix/lib/"
 	cp -a usr/share/fissure "$prefix/share/"
 	install -m 755 usr/bin/fissure "$prefix/bin/fissure"
-	install -m 755 usr/bin/bitcos "$prefix/bin/bitcos"
 	install -m 755 uninstall.sh "$prefix/bin/fissure-uninstall"
 	echo "fissure installed: $prefix/bin/fissure"
-	echo "bitcos installed: $prefix/bin/bitcos"
 	echo "to remove it again: $prefix/bin/fissure-uninstall --purge"
 
 	[ "${FISSURE_SKIP_ENGINE:-0}" = 1 ] && exit 0
@@ -285,7 +271,6 @@ def stage(variant: dict, root: Path) -> None:
     write(root / "usr/bin/fissure",
           SHIM.format(package=f"fissure-{variant['slug']}", label=variant["label"]),
           0o755)
-    write(root / "usr/bin/bitcos", BITCOS_SHIM, 0o755)
     write(root / "usr/bin/fissure-uninstall",
           UNINSTALL.read_text(encoding="utf-8"), 0o755)
     write(root / "usr/share/fissure/backend.json", backend_file(variant))
@@ -364,17 +349,6 @@ if errorlevel 1 (
 )
 """
 
-BITCOS_WIN_SHIM = """@echo off
-rem bitcos -- small runner for Qwen4-35B Bitcos Ternary Hybrid
-setlocal
-where python >nul 2>nul
-if errorlevel 1 (
-  py -3 "%~dp0lib\\fissure\\bitcos.py" %*
-) else (
-  python "%~dp0lib\\fissure\\bitcos.py" %*
-)
-"""
-
 INSTALL_PS1 = """# install {package} for this user: copy the tree, put it on PATH
 param([string]$Prefix = "$env:LOCALAPPDATA\\fissure")
 $ErrorActionPreference = "Stop"
@@ -434,7 +408,6 @@ def build_zip(variant: dict, root: Path, dist: Path) -> Path:
         shutil.copytree(root / "usr/share/fissure", tree / "share/fissure")
         write(tree / "fissure.cmd",
               WIN_SHIM.format(package=package, label=variant["label"]), 0o755)
-        write(tree / "bitcos.cmd", BITCOS_WIN_SHIM, 0o755)
         write(tree / "install.ps1", INSTALL_PS1.format(package=package))
         write(tree / "uninstall.ps1",
               UNINSTALL_PS1.replace("@PACKAGE@", package), 0o755)
@@ -475,15 +448,8 @@ export FISSURE_BACKEND_FILE
 exec python3 "$here/../lib/fissure/fissure.py" "$@"
 SHIM
 	chmod 755 "$prefix/bin/fissure"
-	cat > "$prefix/bin/bitcos" <<'SHIM'
-#!/bin/sh
-here=$(cd "$(dirname "$0")" && pwd)
-exec python3 "$here/../lib/fissure/bitcos.py" "$@"
-SHIM
-	chmod 755 "$prefix/bin/bitcos"
 	install -m 755 "$here/uninstall.sh" "$prefix/bin/fissure-uninstall"
 	echo "fissure installed: $prefix/bin/fissure"
-	echo "bitcos installed: $prefix/bin/bitcos"
 	echo "to remove it again: $prefix/bin/fissure-uninstall --purge"
 
 	[ "${FISSURE_SKIP_ENGINE:-0}" = 1 ] && exit 0

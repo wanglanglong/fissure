@@ -13,7 +13,7 @@ on one screen, its settings a key away, and a reply ceiling that is not pi's
                  ██║     ██║███████║███████║╚██████╔╝██║  ██║███████╗
                  ╚═╝     ╚═╝╚══════╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝
 
-          local MoE inference · v0.5.17 · ROCm/HIP · CUDA · Level Zero · Metal
+          local MoE inference · v0.5.18 · ROCm/HIP · CUDA · Level Zero · Metal
 
     ╭─ Models ──────────────────────────────────────────────────────────╮
     │ ▸ Qwen4-35B-A3B-UD-Q4_K_M           32.8 GB  qwen4exp            │
@@ -50,7 +50,7 @@ time. A package pins which of those builds the menu drives:
 ```sh
 python3 packaging/build.py                 # dist/: .deb + .tar.gz per Linux variant,
                                            # a -win64.zip per Windows one, one macOS archive
-sudo dpkg -i dist/fissure-amd-rocm_0.5.17_all.deb
+sudo dpkg -i dist/fissure-amd-rocm_0.5.18_all.deb
 # or, anywhere else:
 ./install.sh                               # PREFIX=~/.local ./install.sh
 ```
@@ -62,7 +62,7 @@ Windows has no `termios`, so there is no raw-mode menu there: the flags are the
 whole tool (`--list`, `--harnesses`, `--dry-run`, `--session serve --model
 NAME`, `--set KEY=VALUE`). `uninstall.ps1` undoes `install.ps1`.
 
-macOS is a single archive, `fissure-0.5.17-macos.tar.gz`: unpack it and run
+macOS is a single archive, `fissure-0.5.18-macos.tar.gz`: unpack it and run
 `./install.sh`. It is the Metal build of the same engine, on an Apple Silicon Mac
 running macOS 15 or newer; Intel Macs cannot run it. The menu is a raw-mode
 terminal, so it works there exactly as it does on Linux.
@@ -341,52 +341,10 @@ starts it and opens the chat. `fissure --model bitcos --dry-run` prints the
 command. An already running server can be joined with
 `fissure --attach http://127.0.0.1:8089 --session chat`.
 
-### A small runner: `bitcos`
-
-`bitcos` is a standalone runner for just this model. It needs no engine
-install and no menu. It finds `~/models/qwen4-bitcos` (or `$BITCOS_DIR`),
-starts the folder's own server, waits for `/health`, and opens a simple chat.
-The package installs it beside `fissure`:
-
-```sh
-bitcos                               # chat, 8K context, port 8089
-bitcos --ask "hello"                 # one answer, then stop
-bitcos --ctx 32768 --no-engram       # 32K context, skip the CPU Engram
-bitcos --ctx 32768 --harness opencode   # the agent gets the same 32K window
-bitcos --no-mtp                      # disable MTP speculative decoding
-bitcos --thinking high               # turn reasoning on
-bitcos --serve                       # leave the OpenAI API up until Ctrl+C
-bitcos --attach http://127.0.0.1:8089 --ask "hi"
-bitcos --harness opencode            # start the server, hand over to an agent
-bitcos --harnesses                   # list the agents it can hand over to
-bitcos --dry-run                     # print the server command
-```
-
-It runs `runtime/qwen4_server.py` with `--release-dir`, `--gpu-index`,
-`--max-seq-len`, `--port`, and the optional `--no-engram`, `--no-mtp` and
-`--max-think-tokens` flags. The Python is `--python`, `$BITCOS_PYTHON`, the
-folder's `.venv`, a sibling `qwen4-bitcos-venv`, then `python3`. In the chat,
-`/reset` clears the conversation and `/exit` quits and stops the server.
-
-The context window is `--ctx` (default 8192). In the chat, `/ctx 32768` sets a
-new window, restarts the server `bitcos` started, and saves the number to
-`~/.local/share/bitcos/settings.json`; the next start uses it, and `/ctx` shows
-the current window. `--ctx` wins over the saved value for one run, and a
-harness gets the same window in its config. 32768 is the most that fits a
-16 GB Arc A770 here (about 14.4 GB VRAM); a larger window starts, but it may
-run out of VRAM. With `--attach` the saved window applies the next time
-`bitcos` starts its own server.
-
-`--harness NAME` starts the server, then runs that agent against it the same
-way `fissure --session harness` does, using the harness table in
-`fissure_core.py` beside `bitcos.py`; `--attach URL --harness NAME` hands over
-to a server that is already up. `--harnesses` lists the agents and marks those
-it cannot start. The server speaks only OpenAI Chat Completions, so harnesses
-that need another API (Claude Code, Codex, Gemini CLI) are refused, and GUI
-agents print the endpoint and settings block. `--harness custom --harness-cmd
-CMD` runs your own command with `OPENAI_BASE_URL`, `OPENAI_API_KEY` and
-`OPENAI_MODEL` in its environment. When the agent exits, `bitcos` stops the
-server it started.
+There is no separate runner for this model: `fissure` is the one command.
+Use `--session chat`, `--session harness --harness NAME`, `--session serve`,
+`--ask`, and `--ctx N` on the command line; the menu and the settings screen
+edit context (up to 32768), Engram, MTP, the thinking cap and the harness.
 
 ## Harnesses
 
